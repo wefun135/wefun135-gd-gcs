@@ -944,6 +944,8 @@ class GimbalLink:
         self._zoom_lock = threading.Lock()
         self._zoom_dir = 0
         self._zoom_t_last = 0.0
+        self._zoom_stop_timer: threading.Timer | None = None
+        self._zoom_target_pct = 0.0
         self._eo_dzoom_dir = 0
         self._eo_dzoom_t_last = 0.0
         self._eo_zoom_mode = False
@@ -1116,10 +1118,55 @@ class GimbalLink:
 
     def set_zoom(self, direction: int) -> None:
         with self._zoom_lock:
+            if self._zoom_stop_timer is not None:
+                self._zoom_stop_timer.cancel()
+                self._zoom_stop_timer = None
             self._advance_zoom_locked()
             self._zoom_dir = direction
         cmd = CMD_ZOOM_IN if direction > 0 else (CMD_ZOOM_OUT if direction < 0 else CMD_STOP_ZOOM_FOCUS)
         self.send_c1(c1_word(cmd), f"ZOOM({direction})")
+
+    def set_zoom_timed(self, direction: int, duration_s: float) -> None:
+        with self._zoom_lock:
+            if self._zoom_stop_timer is not None:
+                self._zoom_stop_timer.cancel()
+                self._zoom_stop_timer = None
+            self._advance_zoom_locked()
+            self._zoom_dir = direction
+        cmd = CMD_ZOOM_IN if direction > 0 else (CMD_ZOOM_OUT if direction < 0 else CMD_STOP_ZOOM_FOCUS)
+        self.send_c1(c1_word(cmd), f"ZOOM_TIMED({direction},{duration_s:.2f}s)")
+        if direction != 0 and duration_s > 0.0:
+            def _auto_stop() -> None:
+                with self._zoom_lock:
+                    self._zoom_stop_timer = None
+                    self._advance_zoom_locked()
+                    self._zoom_dir = 0
+                self.send_c1(c1_word(CMD_STOP_ZOOM_FOCUS), "ZOOM_AUTO_STOP")
+            t = threading.Timer(duration_s, _auto_stop)
+            t.daemon = True
+            with self._zoom_lock:
+                self._zoom_stop_timer = t
+            t.start()
+
+    def set_zoom_range(self, level_pct: float) -> None:
+        lvl = max(0.0, min(100.0, float(level_pct)))
+        with self._zoom_lock:
+            prev = self._zoom_target_pct
+            self._zoom_target_pct = lvl
+        if lvl <= 1.0:
+            dur = max(1.5, (prev / 100.0) * ZOOM_RAMP_TIME_S + 0.5)
+            self.set_zoom_timed(-1, dur)
+        elif lvl >= 99.0:
+            dur = max(1.5, ((100.0 - prev) / 100.0) * ZOOM_RAMP_TIME_S + 0.5)
+            self.set_zoom_timed(1, dur)
+        else:
+            delta = lvl - prev
+            if abs(delta) >= 0.5:
+                direction = 1 if delta > 0 else -1
+                dur = max(0.15, (abs(delta) / 100.0) * ZOOM_RAMP_TIME_S)
+                self.set_zoom_timed(direction, dur)
+            else:
+                self.set_zoom(0)
 
     def get_total_zoom_ratio(self) -> float:
         with self._zoom_lock:
@@ -2295,26 +2342,33 @@ class Bridge:
                 )
             elif cmd == mav.MAV_CMD_IMAGE_START_CAPTURE:
                 lk.send_c1(c1_word(CMD_TAKE_PICTURE), "PHOTO")
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
             elif cmd == mav.MAV_CMD_VIDEO_START_CAPTURE:
                 lk.send_c1(c1_word(CMD_REC_START), "REC_START")
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
             elif cmd == mav.MAV_CMD_VIDEO_STOP_CAPTURE:
                 lk.send_c1(c1_word(CMD_REC_STOP), "REC_STOP")
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
             elif cmd == mav.MAV_CMD_SET_CAMERA_ZOOM:
-                zval = float(m.param2)
-                lk.set_zoom(1 if zval > 0 else (-1 if zval < 0 else 0))
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                ztype = int(round(float(m.param1))) if math.isfinite(m.param1) else mav.ZOOM_TYPE_CONTINUOUS
+                zval = float(m.param2) if math.isfinite(m.param2) else 0.0
+                if ztype == mav.ZOOM_TYPE_RANGE:
+                    lk.set_zoom_range(zval)
+                elif ztype == mav.ZOOM_TYPE_STEP:
+                    direction = 1 if zval > 0 else (-1 if zval < 0 else 0)
+                    lk.set_zoom_timed(direction, 0.25)
+                else:
+                    lk.set_zoom(1 if zval > 0 else (-1 if zval < 0 else 0))
+                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
             elif cmd == mav.MAV_CMD_CAMERA_TRACK_POINT:
                 lk.send_track_point(float(m.param1), float(m.param2))
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
             elif cmd == mav.MAV_CMD_CAMERA_TRACK_RECTANGLE:
                 lk.send_track_rect(float(m.param1), float(m.param2), float(m.param3), float(m.param4))
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
             elif cmd == mav.MAV_CMD_CAMERA_STOP_TRACKING:
                 lk.send_stop_track()
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
         elif mt == "GIMBAL_MANAGER_SET_PITCHYAW":
             if math.isfinite(m.pitch) and math.isfinite(m.yaw):
                 lk.goto_angle(math.degrees(m.yaw), math.degrees(m.pitch))
