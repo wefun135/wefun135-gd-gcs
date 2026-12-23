@@ -1124,7 +1124,8 @@ class GimbalLink:
             self._advance_zoom_locked()
             self._zoom_dir = direction
         cmd = CMD_ZOOM_IN if direction > 0 else (CMD_ZOOM_OUT if direction < 0 else CMD_STOP_ZOOM_FOCUS)
-        self.send_c1(c1_word(cmd), f"ZOOM({direction})")
+        spd = 4 if direction != 0 else 0
+        self.send_c1(c1_word(cmd, speed=spd), f"ZOOM({direction})")
 
     def set_zoom_timed(self, direction: int, duration_s: float) -> None:
         with self._zoom_lock:
@@ -1134,34 +1135,42 @@ class GimbalLink:
             self._advance_zoom_locked()
             self._zoom_dir = direction
         cmd = CMD_ZOOM_IN if direction > 0 else (CMD_ZOOM_OUT if direction < 0 else CMD_STOP_ZOOM_FOCUS)
-        self.send_c1(c1_word(cmd), f"ZOOM_TIMED({direction},{duration_s:.2f}s)")
+        spd = 4 if direction != 0 else 0
+        self.send_c1(c1_word(cmd, speed=spd), f"ZOOM_TIMED({direction},{duration_s:.2f}s)")
         if direction != 0 and duration_s > 0.0:
             def _auto_stop() -> None:
                 with self._zoom_lock:
                     self._zoom_stop_timer = None
                     self._advance_zoom_locked()
                     self._zoom_dir = 0
-                self.send_c1(c1_word(CMD_STOP_ZOOM_FOCUS), "ZOOM_AUTO_STOP")
+                self.send_c1(c1_word(CMD_STOP_ZOOM_FOCUS, speed=0), "ZOOM_AUTO_STOP")
             t = threading.Timer(duration_s, _auto_stop)
             t.daemon = True
             with self._zoom_lock:
                 self._zoom_stop_timer = t
             t.start()
 
+    def reported_zoom_pct(self) -> float:
+        rz = self._reported_zoom
+        if rz is not None and (time.time() - rz[0]) <= 3.0:
+            return max(0.0, min(100.0, (rz[1] - 1.0) / max(0.1, ZOOM_MAX_RATIO - 1.0) * 100.0))
+        with self._zoom_lock:
+            return max(0.0, min(100.0, (self.zoom_ratio - 1.0) / max(0.1, ZOOM_MAX_RATIO - 1.0) * 100.0))
+
     def set_zoom_range(self, level_pct: float) -> None:
         lvl = max(0.0, min(100.0, float(level_pct)))
+        prev = self.reported_zoom_pct()
         with self._zoom_lock:
-            prev = self._zoom_target_pct
             self._zoom_target_pct = lvl
-        if lvl <= 1.0:
-            dur = max(1.5, (prev / 100.0) * ZOOM_RAMP_TIME_S + 0.5)
+        if lvl <= 2.0:
+            dur = max(2.0, (prev / 100.0) * ZOOM_RAMP_TIME_S + 0.8)
             self.set_zoom_timed(-1, dur)
-        elif lvl >= 99.0:
-            dur = max(1.5, ((100.0 - prev) / 100.0) * ZOOM_RAMP_TIME_S + 0.5)
+        elif lvl >= 98.0:
+            dur = max(2.0, ((100.0 - prev) / 100.0) * ZOOM_RAMP_TIME_S + 0.8)
             self.set_zoom_timed(1, dur)
         else:
             delta = lvl - prev
-            if abs(delta) >= 0.5:
+            if abs(delta) >= 2.0:
                 direction = 1 if delta > 0 else -1
                 dur = max(0.15, (abs(delta) / 100.0) * ZOOM_RAMP_TIME_S)
                 self.set_zoom_timed(direction, dur)
@@ -1174,8 +1183,8 @@ class GimbalLink:
             return self.zoom_ratio * self.eo_dzoom_ratio
 
     def _zoom_reset_begin(self) -> None:
-        self.send_c1(c1_word(CMD_ZOOM_OUT), "ZOOM_RESET")
-        threading.Timer(ZOOM_RESET_MIN_S, lambda: self.send_c1(c1_word(CMD_STOP_ZOOM_FOCUS), "ZOOM_RESET_STOP")).start()
+        self.send_c1(c1_word(CMD_ZOOM_OUT, speed=4), "ZOOM_RESET")
+        threading.Timer(ZOOM_RESET_MIN_S, lambda: self.send_c1(c1_word(CMD_STOP_ZOOM_FOCUS, speed=0), "ZOOM_RESET_STOP")).start()
         LOG.info("[%s] 시작 줌 초기화 요청 전송", self.name)
 
     def send_c1(self, word: int, label: str = "C1") -> bool:
@@ -2276,6 +2285,19 @@ class Bridge:
                         compid=100,
                     )
                     handled = True
+                elif mid == mav.MAVLINK_MSG_ID_CAMERA_SETTINGS:
+                    ack_comp = 100
+                    self._send_mav(
+                        self.tx_mav.camera_settings_encode(
+                            int(time.monotonic() * 1000) & 0xFFFFFFFF,
+                            mav.CAMERA_MODE_VIDEO,
+                            lk.reported_zoom_pct(),
+                            float("nan"),
+                            1,
+                        ),
+                        compid=100,
+                    )
+                    handled = True
                 elif mid == mav.MAVLINK_MSG_ID_VIDEO_STREAM_INFORMATION:
                     ack_comp = 100
                     uri = f"rtsp://{lk.ip}:{self.rtsp_port}/live"
@@ -2324,6 +2346,7 @@ class Bridge:
                     self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, src_s, src_c),
                     compid=lk.compid,
                 )
+                LOG.info("[GIMBAL] CONFIGURE(1001) p1=%.0f p2=%.0f -> primary=(%d,%d)", p1, p2, lk.primary_sysid, lk.primary_compid)
                 t_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
                 flags = mav.GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME
                 self._send_mav(
@@ -2331,15 +2354,15 @@ class Bridge:
                     compid=lk.compid,
                 )
             elif cmd == mav.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
+                self._send_mav(
+                    self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
+                    compid=lk.compid,
+                )
                 pitch, yaw = float(m.param1), float(m.param2)
                 if math.isfinite(pitch) and math.isfinite(yaw):
                     lk.goto_angle(yaw, pitch)
                 elif math.isfinite(m.param3) or math.isfinite(m.param4):
                     lk.send_a1(a1_rate(float(m.param4) if math.isfinite(m.param4) else 0.0, float(m.param3) if math.isfinite(m.param3) else 0.0), "QGC_RATE")
-                self._send_mav(
-                    self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
-                    compid=lk.compid,
-                )
             elif cmd == mav.MAV_CMD_IMAGE_START_CAPTURE:
                 lk.send_c1(c1_word(CMD_TAKE_PICTURE), "PHOTO")
                 self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
@@ -2350,8 +2373,10 @@ class Bridge:
                 lk.send_c1(c1_word(CMD_REC_STOP), "REC_STOP")
                 self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
             elif cmd == mav.MAV_CMD_SET_CAMERA_ZOOM:
+                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
                 ztype = int(round(float(m.param1))) if math.isfinite(m.param1) else mav.ZOOM_TYPE_CONTINUOUS
                 zval = float(m.param2) if math.isfinite(m.param2) else 0.0
+                LOG.info("[CAM] ZOOM type=%d val=%.1f (reported=%.1f%%)", ztype, zval, lk.reported_zoom_pct())
                 if ztype == mav.ZOOM_TYPE_RANGE:
                     lk.set_zoom_range(zval)
                 elif ztype == mav.ZOOM_TYPE_STEP:
@@ -2359,7 +2384,6 @@ class Bridge:
                     lk.set_zoom_timed(direction, 0.25)
                 else:
                     lk.set_zoom(1 if zval > 0 else (-1 if zval < 0 else 0))
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
             elif cmd == mav.MAV_CMD_CAMERA_TRACK_POINT:
                 lk.send_track_point(float(m.param1), float(m.param2))
                 self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
@@ -2380,7 +2404,7 @@ class Bridge:
     def report(self) -> None:
         qgc_ok = "연결됨" if (time.time() - self.qgc_last_rx <= self.qgc_timeout_s and self.qgc_last_rx > 0) else "대기중"
         LOG.info("-" * 68)
-        LOG.info("[공유링크] sysid=%d UDP:%d -> %s:%d  QGC=%s  수신=%d 송신=%d", self.sysid, self.local_port, self.qgc_host, self.qgc_port, qgc_ok, self.n_rx, self.n_tx)
+        LOG.info("[공유링크] sysid=%d UDP:%d -> %s:%d (실제:%s:%d)  QGC=%s  수신=%d 송신=%d", self.sysid, self.local_port, self.qgc_host, self.qgc_port, self.qgc_addr[0], self.qgc_addr[1], qgc_ok, self.n_rx, self.n_tx)
         for lk in self.gimbals:
             LOG.info(lk.stats())
         fc_str = f"{self.fc.fc_addr[0]}:{self.fc.fc_addr[1]}" if self.fc.fc_addr else "미확정"
@@ -2432,6 +2456,8 @@ class Bridge:
                     if self.parser:
                         msgs = self.parser.parse_buffer(data) or []
                         target_sid = 0
+                        skip_fc_fwd = False
+                        gimbal_comps = {g.compid for g in self.gimbals}
                         for m in msgs:
                             if m.get_type() != "BAD_DATA":
                                 try:
@@ -2439,9 +2465,13 @@ class Bridge:
                                 except Exception as e:
                                     LOG.warning("QGC 메시지 처리 오류 (%s): %s", m.get_type(), e)
                                 ts = getattr(m, "target_system", 0)
+                                tc = getattr(m, "target_component", 0)
+                                if tc in gimbal_comps or tc == 100:
+                                    skip_fc_fwd = True
                                 if ts and target_sid == 0:
                                     target_sid = int(ts)
-                        self.fc.forward_from_qgc(data, target_sid)
+                        if not skip_fc_fwd:
+                            self.fc.forward_from_qgc(data, target_sid)
 
                 self.fc.poll()
                 self.fc.service(now)
@@ -2449,28 +2479,41 @@ class Bridge:
                 self.wheel.poll(now)
                 self.rc.poll(now)
 
-                # Heartbeats & gimbal status to QGC
+                # Heartbeats & gimbal status to QGC (only after FC link is active to avoid phantom components during reboot)
                 if now - last_hb >= 1.0:
                     last_hb = now
                     t_ms_hb = int(time.monotonic() * 1000) & 0xFFFFFFFF
-                    for lk in self.gimbals:
-                        self._send_mav(self.tx_mav.heartbeat_encode(mav.MAV_TYPE_GIMBAL, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE), compid=lk.compid)
-                        if lk.connected:
+                    if self.fc.fc_addr is not None or not self.fc.enabled:
+                        for lk in self.gimbals:
+                            self._send_mav(self.tx_mav.heartbeat_encode(mav.MAV_TYPE_GIMBAL, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE), compid=lk.compid)
+                            if lk.connected:
+                                self._send_mav(
+                                    self.tx_mav.gimbal_manager_information_encode(
+                                        t_ms_hb,
+                                        GIMBAL_CAP,
+                                        1,
+                                        math.radians(-45.0),
+                                        math.radians(45.0),
+                                        math.radians(-90.0),
+                                        math.radians(25.0),
+                                        math.radians(-170.0),
+                                        math.radians(170.0),
+                                    ),
+                                    compid=lk.compid,
+                                )
+                        self._send_mav(self.tx_mav.heartbeat_encode(mav.MAV_TYPE_CAMERA, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE), compid=100)
+                        lk0 = self.active_gimbal()
+                        if lk0 and lk0.connected:
                             self._send_mav(
-                                self.tx_mav.gimbal_manager_information_encode(
+                                self.tx_mav.camera_settings_encode(
                                     t_ms_hb,
-                                    GIMBAL_CAP,
+                                    mav.CAMERA_MODE_VIDEO,
+                                    lk0.reported_zoom_pct(),
+                                    float("nan"),
                                     1,
-                                    math.radians(-45.0),
-                                    math.radians(45.0),
-                                    math.radians(-90.0),
-                                    math.radians(25.0),
-                                    math.radians(-170.0),
-                                    math.radians(170.0),
                                 ),
-                                compid=lk.compid,
+                                compid=100,
                             )
-                    self._send_mav(self.tx_mav.heartbeat_encode(mav.MAV_TYPE_CAMERA, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE), compid=100)
                     rssi = self.signal_mon.get_rssi()
                     if rssi is not None:
                         scaled = max(0, min(254, int(round((rssi + 110) * 2.5))))
