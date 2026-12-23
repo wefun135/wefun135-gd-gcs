@@ -19,11 +19,31 @@ if (-not (Test-Path $QtPrefix)) {
 }
 
 # 1. Configure & build GD-GCS.exe (QGC v5.1 + GD-GCS custom overlay)
-cmake -B $BuildDir -S $QgcDir -G Ninja `
-    -DCMAKE_BUILD_TYPE=Release `
-    -DCMAKE_PREFIX_PATH="$QtPrefix" `
-    -DQGC_CUSTOM_DIR=custom `
-    -DQGC_QT_MINIMUM_VERSION=6.10.0
+if (-not (Test-Path (Join-Path $QgcDir "CMakeLists.txt"))) {
+    Write-Host "Cloning QGroundControl Stable_V5.1..." -ForegroundColor Yellow
+    git clone --depth 1 --branch Stable_V5.1 https://github.com/mavlink/qgroundcontrol.git $QgcDir
+}
+
+$OverlayDir = Join-Path $Root "qgc-overlay"
+if (Test-Path $OverlayDir) {
+    Write-Host "Applying qgc-overlay to qgroundcontrol/..." -ForegroundColor Yellow
+    Copy-Item -Path (Join-Path $OverlayDir "*") -Destination $QgcDir -Recurse -Force
+}
+
+$CmakeArgs = @(
+    "-B", $BuildDir,
+    "-S", $QgcDir,
+    "-G", "Ninja",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_PREFIX_PATH=$QtPrefix",
+    "-DQGC_CUSTOM_DIR=custom",
+    "-DQGC_QT_MINIMUM_VERSION=6.10.0"
+)
+if ($env:CPM_SOURCE_CACHE) {
+    $CmakeArgs += "-DCPM_SOURCE_CACHE=$env:CPM_SOURCE_CACHE"
+}
+
+cmake @CmakeArgs
 
 cmake --build $BuildDir --parallel
 
