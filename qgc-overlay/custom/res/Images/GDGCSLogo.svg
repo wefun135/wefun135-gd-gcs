@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 660" width="1000" height="660">
+  <!-- GD-GCS emblem matching GIS-GCS swoosh/oval + italic GCS wordmark form factor -->
+  <g>
+    <!-- Outer blue swoosh & oval -->
+    <path d="M296 72 C360 36, 442 22, 512 22 L498 118 C425 112, 345 128, 282 162 C185 215, 138 308, 178 390 C220 475, 345 508, 502 478 C710 438, 880 330, 882 222 C884 140, 790 88, 636 86 C560 85, 480 98, 412 120 L402 90 C486 58, 586 44, 676 52 C852 68, 956 146, 946 254 C934 388, 742 508, 510 538 C312 562, 132 505, 96 382 C62 266, 152 152, 296 72 Z" fill="#003A8C"/>
+    <ellipse cx="520" cy="295" rx="382" ry="188" transform="rotate(-10 520 295)" fill="#003A8C"/>
+    <!-- Bold white GD letters -->
+    <text x="516" y="378" text-anchor="middle" font-family="Arial Black, Helvetica Neue, Arial, sans-serif" font-weight="900" font-size="250" letter-spacing="-4" fill="#FFFFFF">GD</text>
+    <!-- Dark navy italic GCS wordmark cleanly positioned below-right -->
+    <text x="720" y="616" text-anchor="middle" font-family="Arial Black, Helvetica Neue, Arial, sans-serif" font-weight="900" font-style="italic" font-size="136" letter-spacing="6" fill="#002664">GCS</text>
+  </g>
+</svg>

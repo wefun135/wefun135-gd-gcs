@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B4DB0"/>
+      <stop offset="55%" stop-color="#003A8C"/>
+      <stop offset="100%" stop-color="#002255"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6CB2FF"/>
+      <stop offset="100%" stop-color="#1E64C8"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded macOS icon squircle matching GIS-GCS form factor -->
+  <rect x="56" y="56" width="912" height="912" rx="205" ry="205" fill="url(#bgGrad)"/>
+  <rect x="66" y="66" width="892" height="892" rx="196" ry="196" fill="none" stroke="url(#ringGrad)" stroke-width="10" opacity="0.55"/>
+  <!-- Dynamic orbital swoosh echoing the GIS-GCS emblem -->
+  <path d="M222 390 C250 185, 515 110, 745 190 L690 285 C500 218, 330 278, 305 405 C280 532, 412 630, 588 606 C715 588, 795 512, 818 440 L890 475 C845 612, 718 698, 540 708 C312 720, 194 585, 222 390 Z" fill="#FFFFFF" opacity="0.16"/>
+  <!-- Crisp GD mark -->
+  <text x="512" y="510" text-anchor="middle" font-family="Arial Black, Helvetica Neue, Arial, sans-serif" font-weight="900" font-size="330" letter-spacing="-8" fill="#FFFFFF">GD</text>
+  <!-- GCS pill badge below -->
+  <rect x="332" y="588" width="360" height="106" rx="53" fill="#001D4A" stroke="#4D94FF" stroke-width="6"/>
+  <text x="512" y="665" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-weight="800" font-style="italic" font-size="74" letter-spacing="10" fill="#FFFFFF">GCS</text>
+  <!-- Subtle accent bar -->
+  <rect x="380" y="758" width="264" height="16" rx="8" fill="#4D94FF" opacity="0.85"/>
+</svg>

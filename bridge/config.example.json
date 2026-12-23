@@ -1,0 +1,192 @@
+{
+  "link_mode": "shared",
+  "connect_mode": "always",
+  "qgc_timeout_s": 10.0,
+  "sysid": 1,
+  "debug": false,
+  "qgc_host": "127.0.0.1",
+  "qgc_port": 14550,
+  "local_port": 14555,
+  "rx_diagnostics": false,
+  "qgc_output": {
+    "enabled": false,
+    "exclude": [
+      "DEBUG",
+      "DEBUG_VECT",
+      "DEBUG_FLOAT_ARRAY",
+      "NAMED_VALUE_FLOAT",
+      "NAMED_VALUE_INT"
+    ],
+    "max_hz": {
+      "GIMBAL_MANAGER_STATUS": 5,
+      "GIMBAL_DEVICE_ATTITUDE_STATUS": 5,
+      "GIMBAL_MANAGER_INFORMATION": 1,
+      "RADIO_STATUS": 1
+    }
+  },
+  "gimbals": [
+    {
+      "name": "A10T",
+      "ip": "192.168.2.211",
+      "port": 2000,
+      "compid": 154,
+      "device_id": 1,
+      "candidates": [
+        "192.168.2.211:2000",
+        "192.168.2.212:2000",
+        "192.168.2.213:2000"
+      ]
+    }
+  ],
+  "rtsp_port": 554,
+  "default_active": 154,
+  "reset_zoom_on_start": true,
+  "sim_gps_port": 0,
+  "gimbal_poll_hz": 5,
+  "max_yaw_rate_dps": 15.0,
+  "max_pitch_rate_dps": 15.0,
+  "status_interval_s": 30.0,
+  "wheel_gimbal": {
+    "enabled": true,
+    "device_index": 0,
+    "device_name_match": "HZY",
+    "yaw_axis": 5,
+    "pitch_axis": 4,
+    "invert_yaw": false,
+    "invert_pitch": false,
+    "deadzone": 0.08,
+    "poll_hz": 20,
+    "zoom_out_button": 0,
+    "zoom_in_button": 3,
+    "center_button": 1,
+    "eo_ir_button": 2,
+    "mode_rtl_button": 8,
+    "mode_gps_button": 4,
+    "mode_althold_button": 6,
+    "mode_stabilize_button": 7,
+    "mode_mission_button": 5,
+    "collision_avoid_button": 9,
+    "collision_avoid_axis": null,
+    "collision_avoid_axis_threshold": 0.8,
+    "collision_avoid_hold_s": 0.3
+  },
+  "rc_camera_input": {
+    "enabled": true,
+    "device_name_match": "TX15,TX12",
+    "poll_hz": 20,
+    "pitch_axis": 6,
+    "pitch_rate_dps": 15.0,
+    "invert_pitch": false,
+    "pitch_deadzone": 0.08,
+    "yaw_rate_dps": 15.0,
+    "invert_yaw": false,
+    "yaw_mode_axis": null,
+    "yaw_mode_button": null,
+    "yaw_mode_axis_threshold": 0.5,
+    "invert_yaw_mode": false,
+    "zoom_axis": 5,
+    "invert_zoom": false,
+    "zoom_deadzone": 0.08,
+    "eo_ir_axis": 8,
+    "eo_ir_axis_threshold": 0.5,
+    "invert_eo_ir": true,
+    "tilt90_axis": 7,
+    "tilt90_axis_threshold": 0.5,
+    "invert_tilt90": false,
+    "center_axis": 2,
+    "center_axis_threshold": 0.5,
+    "invert_center": false,
+    "device_profiles": {
+      "TX15": {
+        "pitch_axis": 6,
+        "zoom_axis": 5,
+        "eo_ir_axis": 8,
+        "invert_eo_ir": true,
+        "tilt90_axis": 7,
+        "center_axis": 2
+      },
+      "TX12": {
+        "axes": 8,
+        "pitch_axis": 5,
+        "zoom_axis": 4,
+        "eo_ir_axis": null,
+        "eo_ir_button": 0,
+        "tilt90_axis": 7,
+        "center_axis": 6,
+        "pitch_deadzone": 0.3,
+        "zoom_deadzone": 0.3,
+        "yaw_mode_button": 1,
+        "invert_yaw_mode": true,
+        "invert_yaw": true
+      }
+    }
+  },
+  "fc_mode_link": {
+    "enabled": true,
+    "candidates": [
+      "192.168.50.35:1472",
+      "192.168.50.35:1473",
+      "192.168.50.35:1474"
+    ],
+    "probe_interval_s": 2.0,
+    "silence_timeout_s": 6.0,
+    "heartbeat_interval_s": 0.25
+  },
+  "finite_move": {
+    "enabled": true,
+    "seconds": 1.0
+  },
+  "angle_hold": {
+    "enabled": false,
+    "deadband_deg": 0.3,
+    "max_rate_dps": 0.6
+  },
+  "camera_osd": {
+    "enabled": true,
+    "mgrs": true,
+    "gps_feed_hz": 5.0,
+    "height_ref": "home",
+    "zero_on_ground": false,
+    "send_velocity": false,
+    "send_attitude": true,
+    "query_timeout_s": 2.0,
+    "fallback_osd1": 0,
+    "fallback_osd2": 8,
+    "osd2_param2": 0
+  },
+  "signal_link": {
+    "enabled": true,
+    "hosts": [
+      "192.168.2.171",
+      "192.168.2.172"
+    ],
+    "username": "admin",
+    "password": "",
+    "poll_interval_s": 2.0,
+    "ssh_enabled": true,
+    "ssh_port": 22,
+    "ssh_iface": "ath0",
+    "ssh_hostkeys": {
+      "192.168.2.171": "SHA256:rQML9a2pAPLd2sRe974EYPSk12mB48C+vDQVKzjNMZ8"
+    },
+    "scan_freqs": [
+      5180,
+      5200,
+      5220,
+      5240,
+      5500,
+      5520,
+      5540,
+      5560,
+      5745,
+      5765,
+      5785,
+      5805
+    ],
+    "port_ssids": {
+      "1472": "GIS_TOP_DRONE1",
+      "1473": "GIS_TOP_DRONE2",
+      "1474": "GIS_TOP_DRONE3"
+    }
+  }
+}

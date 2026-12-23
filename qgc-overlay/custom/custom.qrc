@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/custom/img">
+        <file alias="GDLogoIndoor.png">res/Images/GDLogoIndoor.png</file>
+        <file alias="GDLogoOutdoor.png">res/Images/GDLogoOutdoor.png</file>
+        <file alias="GDGCSLogo.png">res/Images/GDGCSLogo.png</file>
+    </qresource>
+</RCC>

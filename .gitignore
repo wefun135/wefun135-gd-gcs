@@ -1,0 +1,15 @@
+# Local QGC checkout / build outputs (workflow fetches Stable_V5.1 automatically)
+qgroundcontrol/
+dist/
+
+# Python bridge local environment, runtime logs, and local credentials config
+bridge/.venv/
+bridge/__pycache__/
+bridge/build/
+bridge/dist/
+bridge/config.json
+bridge/*.log
+bridge/*.log.*
+
+# macOS
+.DS_Store

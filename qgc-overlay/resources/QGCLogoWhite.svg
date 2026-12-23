@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Monochrome crisp vector icon matching QGC Fly/Analyze line-art style -->
+  <rect x="5" y="5" width="54" height="54" rx="13" ry="13" fill="none" stroke="#FFFFFF" stroke-width="4.5"/>
+  <text x="32" y="40.5" text-anchor="middle" font-family="Arial Black, Helvetica Neue, Arial, sans-serif" font-weight="900" font-size="24.5" letter-spacing="-0.5" fill="#FFFFFF">GD</text>
+</svg>
