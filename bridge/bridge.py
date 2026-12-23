@@ -937,6 +937,8 @@ class GimbalLink:
         self.roll = 0.0
         self.pitch = 0.0
         self.yaw = 0.0
+        self.primary_sysid = 0
+        self.primary_compid = 0
         self.zoom_ratio = 1.0
         self.eo_dzoom_ratio = 1.0
         self._zoom_lock = threading.Lock()
@@ -2255,13 +2257,42 @@ class Bridge:
                         self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
                         compid=ack_comp,
                     )
+            elif cmd == mav.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE:
+                p1 = float(m.param1) if math.isfinite(m.param1) else -1.0
+                p2 = float(m.param2) if math.isfinite(m.param2) else -1.0
+                src_s, src_c = m.get_srcSystem(), m.get_srcComponent()
+                if p1 == -3.0 or p2 == -3.0:
+                    if lk.primary_sysid == src_s and lk.primary_compid == src_c:
+                        lk.primary_sysid = 0
+                        lk.primary_compid = 0
+                elif p1 == -2.0 or p2 == -2.0:
+                    lk.primary_sysid = src_s
+                    lk.primary_compid = src_c
+                else:
+                    if p1 >= 0.0:
+                        lk.primary_sysid = int(p1)
+                    if p2 >= 0.0:
+                        lk.primary_compid = int(p2)
+                self._send_mav(
+                    self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, src_s, src_c),
+                    compid=lk.compid,
+                )
+                t_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
+                flags = mav.GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME
+                self._send_mav(
+                    self.tx_mav.gimbal_manager_status_encode(t_ms, flags, 1, lk.primary_sysid, lk.primary_compid, 0, 0),
+                    compid=lk.compid,
+                )
             elif cmd == mav.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
                 pitch, yaw = float(m.param1), float(m.param2)
                 if math.isfinite(pitch) and math.isfinite(yaw):
                     lk.goto_angle(yaw, pitch)
                 elif math.isfinite(m.param3) or math.isfinite(m.param4):
                     lk.send_a1(a1_rate(float(m.param4) if math.isfinite(m.param4) else 0.0, float(m.param3) if math.isfinite(m.param3) else 0.0), "QGC_RATE")
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                self._send_mav(
+                    self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
+                    compid=lk.compid,
+                )
             elif cmd == mav.MAV_CMD_IMAGE_START_CAPTURE:
                 lk.send_c1(c1_word(CMD_TAKE_PICTURE), "PHOTO")
                 self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
@@ -2399,7 +2430,7 @@ class Bridge:
                             flags = mav.GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME
                             q = euler_to_quat(math.radians(lk.roll), math.radians(lk.pitch), math.radians(lk.yaw))
                             self._send_mav(
-                                self.tx_mav.gimbal_manager_status_encode(t_ms, flags, 1, 0, 0, 0, 0),
+                                self.tx_mav.gimbal_manager_status_encode(t_ms, flags, 1, lk.primary_sysid, lk.primary_compid, 0, 0),
                                 compid=lk.compid,
                             )
                             self._send_mav(
