@@ -154,6 +154,21 @@ class VirtualDrone:
                 0.04,
                 0.03,
             ).pack(self.enc),
+            # Virtual TFmini Plus front LiDAR (cycles smoothly between 1.4 m and 9.5 m)
+            self.enc.distance_sensor_encode(
+                t_ms,
+                10,     # min_distance (cm)
+                1200,   # max_distance (cm)
+                int(round((5.45 + 4.05 * math.sin(now_s * 0.45 + self.sysid)) * 100.0)),
+                mav.MAV_DISTANCE_SENSOR_LASER,
+                0,
+                mav.MAV_SENSOR_ROTATION_NONE,
+                0,
+                0.06,
+                0.06,
+                [1.0, 0.0, 0.0, 0.0],
+                95,
+            ).pack(self.enc),
         ]
         return pkts
 

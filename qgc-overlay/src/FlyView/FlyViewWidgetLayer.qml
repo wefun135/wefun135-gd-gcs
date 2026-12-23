@@ -289,6 +289,124 @@ Item {
         }
     }
 
+    //-- GD-GCS: DJI-style Front LiDAR Obstacle Radar Arc HUD (TFmini Plus / DISTANCE_SENSOR rotationNone)
+    Item {
+        id:                         gdFrontLidarHud
+        anchors.horizontalCenter:   parent.horizontalCenter
+        anchors.top:                parent.top
+        anchors.topMargin:          _layoutMargin * 0.5
+        width:                      260
+        height:                     88
+        z:                          QGroundControl.zOrderWidgets
+        enabled:                    false   // non-blocking: mouse/touch pass through to map
+
+        property var  _ds:          _activeVehicle ? _activeVehicle.distanceSensors : null
+        property real _dist:        (_ds && _ds.rotationNone) ? _ds.rotationNone.rawValue : NaN
+        property bool _hasFront:    _activeVehicle && _ds && _ds.telemetryAvailable && !isNaN(_dist) && _dist > 0.05 && _dist < 100.0
+        property int  _level:       !_hasFront ? 0 : (_dist < 2.0 ? 3 : (_dist < 5.0 ? 2 : 1))
+        // 1 = Safe (green), 2 = Caution (amber), 3 = Danger (red)
+        property color _accent:     _level === 3 ? "#E74C3C" : (_level === 2 ? "#F39C12" : "#2ECC71")
+        property string _levelText: _level === 3 ? qsTr("위험") : (_level === 2 ? qsTr("주의") : qsTr("안전"))
+
+        visible: _hasFront
+
+        on_DistChanged:     lidarArcCanvas.requestPaint()
+        on_LevelChanged:    lidarArcCanvas.requestPaint()
+        onVisibleChanged:   if (visible) lidarArcCanvas.requestPaint()
+
+        // Gentle pulse only in danger zone (< 2.0 m)
+        SequentialAnimation on opacity {
+            running:    gdFrontLidarHud.visible && gdFrontLidarHud._level === 3
+            loops:      Animation.Infinite
+            NumberAnimation { to: 0.55; duration: 320; easing.type: Easing.InOutQuad }
+            NumberAnimation { to: 1.0;  duration: 320; easing.type: Easing.InOutQuad }
+            onRunningChanged: if (!running) gdFrontLidarHud.opacity = 1.0
+        }
+
+        Canvas {
+            id:             lidarArcCanvas
+            anchors.fill:   parent
+            antialiasing:   true
+
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                if (!gdFrontLidarHud._hasFront) return
+
+                const cx = width * 0.5
+                const cy = 128
+                const radii = [116, 102, 88]    // outer, mid, inner
+                const halfSpan = [0.56, 0.49, 0.42] // radians (~32°, 28°, 24°)
+                const activeCount = gdFrontLidarHud._level // 1, 2, or 3 active arcs
+                const accent = gdFrontLidarHud._level === 3 ? "231,76,60"
+                             : (gdFrontLidarHud._level === 2 ? "243,156,18" : "46,204,113")
+
+                // Subtle soft glow backdrop for DJI-style depth
+                for (let i = 0; i < 3; i++) {
+                    const isLit = (i < activeCount)
+                    const a0 = -Math.PI / 2 - halfSpan[i]
+                    const a1 = -Math.PI / 2 + halfSpan[i]
+
+                    // Track shadow
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, radii[i], a0, a1, false)
+                    ctx.lineWidth = isLit ? 9 : 5
+                    ctx.lineCap = "round"
+                    ctx.strokeStyle = isLit ? ("rgba(" + accent + ",0.22)") : "rgba(255,255,255,0.10)"
+                    ctx.stroke()
+
+                    // Crisp foreground arc
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, radii[i], a0, a1, false)
+                    ctx.lineWidth = isLit ? 5.2 : 2.6
+                    ctx.lineCap = "round"
+                    ctx.strokeStyle = isLit ? ("rgba(" + accent + ",0.96)") : "rgba(255,255,255,0.22)"
+                    ctx.stroke()
+                }
+            }
+        }
+
+        // Sleek floating distance pill tucked beneath the radar arcs
+        Rectangle {
+            anchors.horizontalCenter:   parent.horizontalCenter
+            anchors.bottom:             parent.bottom
+            radius:                     12
+            color:                      Qt.rgba(0.06, 0.08, 0.12, 0.84)
+            border.color:               gdFrontLidarHud._accent
+            border.width:               1.2
+            implicitWidth:              lidarPillRow.implicitWidth + 20
+            implicitHeight:             24
+
+            Row {
+                id:                 lidarPillRow
+                anchors.centerIn:   parent
+                spacing:            6
+
+                Rectangle {
+                    width: 7; height: 7; radius: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: gdFrontLidarHud._accent
+                }
+
+                QGCLabel {
+                    text:           qsTr("전방 ") + (gdFrontLidarHud._hasFront ? gdFrontLidarHud._dist.toFixed(1) : "--") + " m"
+                    font.bold:      true
+                    font.pointSize: ScreenTools.smallFontPointSize * 0.98
+                    color:          "#FFFFFF"
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                QGCLabel {
+                    text:           gdFrontLidarHud._levelText
+                    font.bold:      true
+                    font.pointSize: ScreenTools.smallFontPointSize * 0.85
+                    color:          gdFrontLidarHud._accent
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+        }
+    }
+
     FlyViewMissionCompleteDialog {
         missionController:      _missionController
         geoFenceController:     _geoFenceController
