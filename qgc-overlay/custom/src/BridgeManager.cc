@@ -96,7 +96,8 @@ QString BridgeManager::_resolveBridgeDir() const
 
     for (const QString &cand : candidates) {
         const QString clean = QDir::cleanPath(cand);
-        if (QFileInfo::exists(QDir(clean).filePath(QStringLiteral("run_bridge.sh")))
+        if (QFileInfo::exists(QDir(clean).filePath(QStringLiteral("bridge.exe")))
+            || QFileInfo::exists(QDir(clean).filePath(QStringLiteral("run_bridge.sh")))
             || QFileInfo::exists(QDir(clean).filePath(QStringLiteral("bridge.py")))) {
             return clean;
         }

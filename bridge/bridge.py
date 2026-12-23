@@ -1269,6 +1269,7 @@ class FcModeLink:
                     self.candidates.append((_resolve_ip(h.strip()), int(p.strip())))
                 except ValueError:
                     pass
+        self.fixed_candidate_index: int | None = self.cfg.get("fixed_candidate_index")
         self.probe_interval = float(self.cfg.get("probe_interval_s", 2.0))
         self.silence_timeout = float(self.cfg.get("silence_timeout_s", 6.0))
         self.heartbeat_interval = float(self.cfg.get("heartbeat_interval_s", 0.25))
@@ -2128,8 +2129,9 @@ class Bridge:
     def _on_fc_state_change(self, connected: bool) -> None:
         for lk in self.gimbals:
             lk.fc_paired = connected
-            if connected and self.fc.fc_candidate_index is not None and self.fc.fc_candidate_index < len(lk.candidates):
-                lk.set_active_candidate(lk.candidates[self.fc.fc_candidate_index])
+            idx = self.fc.fixed_candidate_index if self.fc.fixed_candidate_index is not None else self.fc.fc_candidate_index
+            if connected and idx is not None and 0 <= idx < len(lk.candidates):
+                lk.set_active_candidate(lk.candidates[idx])
 
     def _forward_fc_reply(self, buf: bytes) -> None:
         if self.sock and self.qgc_addr:
@@ -2184,6 +2186,8 @@ class Bridge:
             cmd = m.command
             if cmd == mav.MAV_CMD_REQUEST_MESSAGE:
                 mid = int(m.param1)
+                ack_comp = lk.compid
+                handled = False
                 if mid == mav.MAVLINK_MSG_ID_GIMBAL_MANAGER_INFORMATION:
                     self._send_mav(
                         self.tx_mav.gimbal_manager_information_encode(
@@ -2199,25 +2203,32 @@ class Bridge:
                         ),
                         compid=lk.compid,
                     )
+                    handled = True
                 elif mid == mav.MAVLINK_MSG_ID_CAMERA_INFORMATION:
+                    ack_comp = 100
                     self._send_mav(
                         self.tx_mav.camera_information_encode(
-                            0,
+                            int(time.monotonic() * 1000) & 0xFFFFFFFF,
                             _uint8_32("Viewpro"),
                             _uint8_32(lk.name),
                             1,
+                            0.0,
+                            0.0,
+                            0.0,
                             1920,
                             1080,
-                            0.0,
-                            0.0,
-                            0.0,
+                            0,
                             CAMERA_CAP_TRACKING,
                             1,
                             b"",
+                            1,
+                            1,
                         ),
                         compid=100,
                     )
+                    handled = True
                 elif mid == mav.MAVLINK_MSG_ID_VIDEO_STREAM_INFORMATION:
+                    ack_comp = 100
                     uri = f"rtsp://{lk.ip}:{self.rtsp_port}/live"
                     self._send_mav(
                         self.tx_mav.video_stream_information_encode(
@@ -2234,10 +2245,16 @@ class Bridge:
                             b"A10T",
                             uri.encode("ascii")[:160],
                             mav.VIDEO_STREAM_ENCODING_H264,
+                            1,
                         ),
                         compid=100,
                     )
-                self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()))
+                    handled = True
+                if handled:
+                    self._send_mav(
+                        self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
+                        compid=ack_comp,
+                    )
             elif cmd == mav.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
                 pitch, yaw = float(m.param1), float(m.param2)
                 if math.isfinite(pitch) and math.isfinite(yaw):
@@ -2332,7 +2349,10 @@ class Bridge:
                         target_sid = 0
                         for m in msgs:
                             if m.get_type() != "BAD_DATA":
-                                self._handle_qgc_msg(m)
+                                try:
+                                    self._handle_qgc_msg(m)
+                                except Exception as e:
+                                    LOG.warning("QGC 메시지 처리 오류 (%s): %s", m.get_type(), e)
                                 ts = getattr(m, "target_system", 0)
                                 if ts and target_sid == 0:
                                     target_sid = int(ts)
@@ -2347,8 +2367,24 @@ class Bridge:
                 # Heartbeats & gimbal status to QGC
                 if now - last_hb >= 1.0:
                     last_hb = now
+                    t_ms_hb = int(time.monotonic() * 1000) & 0xFFFFFFFF
                     for lk in self.gimbals:
                         self._send_mav(self.tx_mav.heartbeat_encode(mav.MAV_TYPE_GIMBAL, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE), compid=lk.compid)
+                        if lk.connected:
+                            self._send_mav(
+                                self.tx_mav.gimbal_manager_information_encode(
+                                    t_ms_hb,
+                                    GIMBAL_CAP,
+                                    1,
+                                    math.radians(-45.0),
+                                    math.radians(45.0),
+                                    math.radians(-90.0),
+                                    math.radians(25.0),
+                                    math.radians(-170.0),
+                                    math.radians(170.0),
+                                ),
+                                compid=lk.compid,
+                            )
                     self._send_mav(self.tx_mav.heartbeat_encode(mav.MAV_TYPE_CAMERA, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE), compid=100)
                     rssi = self.signal_mon.get_rssi()
                     if rssi is not None:
@@ -2540,8 +2576,12 @@ def main() -> None:
     if want_multi:
         cfg.setdefault("fc_mode_link", {})["multi"] = True
     elif fc_raw:
-        cfg.setdefault("fc_mode_link", {})["candidates"] = [fc_raw]
-        cfg.setdefault("fc_mode_link", {})["multi"] = False
+        orig_cands = list((cfg.get("fc_mode_link", {}) or {}).get("candidates", []))
+        fc_cfg = cfg.setdefault("fc_mode_link", {})
+        fc_cfg["candidates"] = [fc_raw]
+        fc_cfg["multi"] = False
+        if fc_raw in orig_cands:
+            fc_cfg["fixed_candidate_index"] = orig_cands.index(fc_raw)
     debug = want_debug or bool(cfg.get("debug", False))
 
     setup_log(debug)

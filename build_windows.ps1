@@ -42,6 +42,12 @@ $CmakeArgs = @(
 if ($env:CPM_SOURCE_CACHE) {
     $CmakeArgs += "-DCPM_SOURCE_CACHE=$env:CPM_SOURCE_CACHE"
 }
+# CMake 4.1+ sets CMP0194 NEW (rejecting cl.exe as ASM compiler), which breaks zstd 1.5.7
+# even though zstd defines ZSTD_DISABLE_ASM on MSVC. Pass cl.exe explicitly if present.
+$ClCmd = Get-Command cl.exe -ErrorAction SilentlyContinue
+if ($ClCmd) {
+    $CmakeArgs += "-DCMAKE_ASM_COMPILER=$($ClCmd.Source.Replace('\','/'))"
+}
 
 cmake @CmakeArgs
 
@@ -61,6 +67,26 @@ if (Test-Path $WinDeployQt) {
     & $WinDeployQt --release --qmldir (Join-Path $QgcDir "src") (Join-Path $DistDir "GD-GCS.exe")
 } else {
     Write-Warning "windeployqt.exe not found at $WinDeployQt - copy Qt DLLs manually."
+}
+
+# 3b. Deploy GStreamer runtime DLLs & plugins (required by GD-GCS.exe on Windows)
+$CacheFile = Join-Path $BuildDir "CMakeCache.txt"
+$GstRoot = $null
+if (Test-Path $CacheFile) {
+    $GstLine = Select-String -Path $CacheFile -Pattern "^GStreamer_ROOT_DIR:(?:PATH|STRING)=(.+)$" | Select-Object -First 1
+    if ($GstLine) { $GstRoot = $GstLine.Matches[0].Groups[1].Value.Trim() }
+}
+if ($GstRoot -and (Test-Path (Join-Path $GstRoot "bin"))) {
+    Write-Host "Deploying GStreamer DLLs from $GstRoot..." -ForegroundColor Yellow
+    Copy-Item -Path (Join-Path $GstRoot "bin\*.dll") -Destination $DistDir -Force
+    $GstPlugins = Join-Path $GstRoot "lib\gstreamer-1.0"
+    if (Test-Path $GstPlugins) {
+        $GstPluginDest = Join-Path $DistDir "lib\gstreamer-1.0"
+        New-Item -ItemType Directory -Force -Path $GstPluginDest | Out-Null
+        Copy-Item -Path (Join-Path $GstPlugins "*.dll") -Destination $GstPluginDest -Force
+    }
+} else {
+    Write-Warning "GStreamer_ROOT_DIR not found in CMakeCache.txt - GD-GCS.exe may fail to launch if GStreamer DLLs are missing."
 }
 
 # 4. Build & copy ND401 bridge

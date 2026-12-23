@@ -331,6 +331,13 @@ def main() -> None:
                     data, addr = sock.recvfrom(4096)
                 except BlockingIOError:
                     break
+                except ConnectionResetError:
+                    # Windows raises WSAECONNRESET (10054) on UDP recvfrom after ICMP Port Unreachable
+                    continue
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) == 10054:
+                        continue
+                    raise
                 for d in drones:
                     for pkt in d.handle_incoming(data):
                         sock.sendto(pkt, addr)
