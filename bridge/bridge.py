@@ -1272,7 +1272,11 @@ class FcModeLink:
         self.probe_interval = float(self.cfg.get("probe_interval_s", 2.0))
         self.silence_timeout = float(self.cfg.get("silence_timeout_s", 6.0))
         self.heartbeat_interval = float(self.cfg.get("heartbeat_interval_s", 0.25))
+        self.multi = bool(self.cfg.get("multi", False))
         self.sock: socket.socket | None = None
+        self.peer_socks: dict[tuple[str, int], socket.socket] = {}
+        self.fc_peers: dict[tuple[str, int], dict] = {}
+        self._sysid_conflict = False
         self.parser = mav.MAVLink(None) if mav else None
         if self.parser:
             self.parser.robust_parsing = True
@@ -1300,12 +1304,30 @@ class FcModeLink:
     def start(self) -> None:
         if not self.enabled or not self.candidates or mav is None:
             return
+        if self.multi:
+            self.peer_socks.clear()
+            for addr in self.candidates:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.setblocking(False)
+                self.peer_socks[addr] = s
+            self.sock = next(iter(self.peer_socks.values()), None)
+            LOG.info("FC 모드 링크(동시 연결 모드): 후보 %s", ", ".join(f"{h}:{p}" for h, p in self.candidates))
+            return
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.setblocking(False)
         self.sock = s
         LOG.info("FC 모드 링크: 후보 %s", ", ".join(f"{h}:{p}" for h, p in self.candidates))
 
     def stop(self) -> None:
+        if self.peer_socks:
+            for s in self.peer_socks.values():
+                try:
+                    s.close()
+                except OSError:
+                    pass
+            self.peer_socks.clear()
+            self.sock = None
+            return
         if self.sock:
             try:
                 self.sock.close()
@@ -1320,16 +1342,95 @@ class FcModeLink:
         ).pack(self.encoder)
 
     def _sendto(self, pkt: bytes, addr: tuple[str, int]) -> None:
-        if not self.sock:
+        s = self.peer_socks.get(addr, self.sock) if self.multi else self.sock
+        if not s:
             return
-        self.sock.sendto(pkt, addr)
+        s.sendto(pkt, addr)
         self.n_tx += 1
         self.n_tx_bytes += len(pkt)
 
+    def _check_sysid_conflict(self) -> None:
+        by_sysid: dict[int, list[int]] = {}
+        for (_ip, port), info in self.fc_peers.items():
+            sid = int(info.get("sysid", 0))
+            if sid > 0:
+                by_sysid.setdefault(sid, []).append(port)
+        conflicts = [(sid, sorted(ports)) for sid, ports in by_sysid.items() if len(ports) > 1]
+        if conflicts:
+            sid, ports = conflicts[0]
+            if not self._sysid_conflict:
+                self._sysid_conflict = True
+                port_str = ",".join(str(p) for p in ports)
+                LOG.warning("FC SYSID 중복 감지: sysid=%d (포트 %s) -- 각 기체 MAV_SYS_ID를 1/2/3으로 다르게 설정해야 지도에 분리 표시됩니다", sid, port_str)
+                print(f"__GD_SYSID_CONFLICT__:{port_str}:sysid={sid}", flush=True)
+        elif self._sysid_conflict:
+            self._sysid_conflict = False
+            print("__GD_SYSID_OK__", flush=True)
+
+    def _poll_multi(self, now: float) -> None:
+        for cand_addr, s in list(self.peer_socks.items()):
+            for _ in range(100):
+                try:
+                    data, addr = s.recvfrom(4096)
+                except (BlockingIOError, socket.timeout):
+                    break
+                except OSError:
+                    break
+                self.n_rx_bytes += len(data)
+                if self.on_fc_reply:
+                    self.on_fc_reply(data)
+                    self.n_fwd += 1
+                if not self.parser:
+                    continue
+                msgs = self.parser.parse_buffer(data) or []
+                for m in msgs:
+                    mt = m.get_type()
+                    if mt == "BAD_DATA":
+                        continue
+                    self.last_rx = now
+                    is_new = cand_addr not in self.fc_peers
+                    peer = self.fc_peers.setdefault(
+                        cand_addr,
+                        {"sysid": 0, "base_mode": 0, "last_rx": now, "last_hb": 0.0, "addr": addr},
+                    )
+                    peer["last_rx"] = now
+                    peer["addr"] = addr
+                    sid = m.get_srcSystem()
+                    if sid > 0:
+                        peer["sysid"] = sid
+                    if is_new:
+                        LOG.info("FC 동시 연결: %s:%d 연결됨 (sysid=%d, msg=%s)", cand_addr[0], cand_addr[1], peer["sysid"], mt)
+                        print(f"__GD_FC_PEER_UP__:{cand_addr[0]}:{cand_addr[1]}:{peer['sysid']}", flush=True)
+                        was_disconnected = self.fc_addr is None
+                        if self.fc_addr is None:
+                            self.fc_addr = cand_addr
+                            self.fc_sysid = peer["sysid"]
+                            try:
+                                self.fc_candidate_index = self.candidates.index(cand_addr)
+                            except ValueError:
+                                self.fc_candidate_index = None
+                            print(f"__GD_FC_LOCKED__:{cand_addr[0]}:{cand_addr[1]}", flush=True)
+                        self._check_sysid_conflict()
+                        if was_disconnected and self.on_state_change:
+                            self.on_state_change(True)
+                    elif mt == "HEARTBEAT" and sid > 0 and peer["sysid"] == sid:
+                        self._check_sysid_conflict()
+                    if mt == "HEARTBEAT" and m.get_srcComponent() == mav.MAV_COMP_ID_AUTOPILOT1:
+                        peer["base_mode"] = m.base_mode
+                        if cand_addr == self.fc_addr:
+                            self.fc_base_mode = m.base_mode
+                    elif cand_addr == self.fc_addr and mt in ("GLOBAL_POSITION_INT", "GPS_RAW_INT", "ATTITUDE", "ALTITUDE", "HOME_POSITION"):
+                        self.nav[mt] = (m, now)
+
     def poll(self) -> None:
-        if not self.sock or not self.parser:
+        if not self.parser:
             return
         now = time.time()
+        if self.multi and self.peer_socks:
+            self._poll_multi(now)
+            return
+        if not self.sock:
+            return
         for _ in range(200):
             try:
                 data, addr = self.sock.recvfrom(4096)
@@ -1371,6 +1472,48 @@ class FcModeLink:
                     self.nav[mt] = (m, now)
 
     def service(self, now: float) -> None:
+        if self.multi and self.peer_socks:
+            # Drop timed-out peers independently
+            for cand_addr in list(self.fc_peers.keys()):
+                peer = self.fc_peers[cand_addr]
+                if now - peer["last_rx"] > self.silence_timeout:
+                    LOG.warning("FC 동시 연결: %s:%d 응답 끊김(%.0fs 무응답)", cand_addr[0], cand_addr[1], self.silence_timeout)
+                    del self.fc_peers[cand_addr]
+                    print(f"__GD_FC_PEER_DOWN__:{cand_addr[0]}:{cand_addr[1]}", flush=True)
+                    if self.fc_addr == cand_addr:
+                        if self.fc_peers:
+                            nxt = next(iter(self.fc_peers.keys()))
+                            self.fc_addr = nxt
+                            self.fc_sysid = self.fc_peers[nxt]["sysid"]
+                            print(f"__GD_FC_LOCKED__:{nxt[0]}:{nxt[1]}", flush=True)
+                        else:
+                            self.fc_addr = None
+                            self.fc_candidate_index = None
+                            self.fc_sysid = 0
+                            print("__GD_FC_LOST__", flush=True)
+                            if self.on_state_change:
+                                self.on_state_change(False)
+                    self._check_sysid_conflict()
+            # Keep heartbeats for connected peers & probe unconnected candidates
+            pkt = self._heartbeat_pkt()
+            need_probe = (now - self._t_probe >= self.probe_interval)
+            if need_probe:
+                self._t_probe = now
+            for cand_addr in self.candidates:
+                peer = self.fc_peers.get(cand_addr)
+                if peer is not None:
+                    if now - peer["last_hb"] >= self.heartbeat_interval:
+                        peer["last_hb"] = now
+                        try:
+                            self._sendto(pkt, cand_addr)
+                        except OSError:
+                            pass
+                elif need_probe:
+                    try:
+                        self._sendto(pkt, cand_addr)
+                    except OSError as e:
+                        LOG.debug("FC 동시 연결 탐색 실패 %s:%d - %s", cand_addr[0], cand_addr[1], e)
+            return
         if not self.sock:
             return
         if self.fc_addr and now - self.last_rx > self.silence_timeout:
@@ -1451,6 +1594,31 @@ class FcModeLink:
         except OSError as e:
             LOG.warning("FC 모드 링크: %s 전송 실패 - %s", label, e)
             return False
+
+    def forward_from_qgc(self, raw_pkt: bytes, target_sysid: int) -> None:
+        if self.multi and self.peer_socks:
+            if not self.fc_peers:
+                return
+            matched = False
+            if target_sysid > 0:
+                for cand_addr, peer in list(self.fc_peers.items()):
+                    if int(peer.get("sysid", 0)) == target_sysid:
+                        try:
+                            self._sendto(raw_pkt, cand_addr)
+                            matched = True
+                        except OSError:
+                            pass
+            if not matched and target_sysid == 0:
+                for cand_addr in list(self.fc_peers.keys()):
+                    try:
+                        self._sendto(raw_pkt, cand_addr)
+                    except OSError:
+                        pass
+        elif self.sock and self.fc_addr:
+            try:
+                self._sendto(raw_pkt, self.fc_addr)
+            except OSError:
+                pass
 
 
 # --- SignalMonitor (macOS SSH via paramiko / ssh + HTTP fallback) -------------
@@ -2147,9 +2315,15 @@ class Bridge:
                     self.qgc_last_rx = now
                     self.n_rx += 1
                     if self.parser:
-                        for m in self.parser.parse_buffer(data) or []:
+                        msgs = self.parser.parse_buffer(data) or []
+                        target_sid = 0
+                        for m in msgs:
                             if m.get_type() != "BAD_DATA":
                                 self._handle_qgc_msg(m)
+                                ts = getattr(m, "target_system", 0)
+                                if ts and target_sid == 0:
+                                    target_sid = int(ts)
+                        self.fc.forward_from_qgc(data, target_sid)
 
                 self.fc.poll()
                 self.fc.service(now)
@@ -2335,6 +2509,7 @@ def main() -> None:
     want_debug = "--debug" in args or "-d" in args
     stop_on_eof = "--stop-on-stdin-eof" in args
     want_disconnect = "--disconnect-datalink" in args
+    want_multi = "--multi" in args
     ssid_port = _arg_value("--set-ssid-port")
     wait_raw = _arg_value("--wait")
     qgc_port_raw = _arg_value("--qgc-port")
@@ -2343,8 +2518,11 @@ def main() -> None:
     cfg, cfg_err, created = load_config()
     if qgc_port_raw:
         cfg["qgc_port"] = int(qgc_port_raw)
-    if fc_raw:
+    if want_multi:
+        cfg.setdefault("fc_mode_link", {})["multi"] = True
+    elif fc_raw:
         cfg.setdefault("fc_mode_link", {})["candidates"] = [fc_raw]
+        cfg.setdefault("fc_mode_link", {})["multi"] = False
     debug = want_debug or bool(cfg.get("debug", False))
 
     setup_log(debug)

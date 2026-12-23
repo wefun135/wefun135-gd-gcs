@@ -74,6 +74,14 @@ int BridgeManager::droneForPort(int port) const
     }
 }
 
+bool BridgeManager::isDroneConnected(int droneNumber) const
+{
+    if (droneNumber >= 1 && droneNumber <= 3) {
+        return _droneConnected[droneNumber - 1];
+    }
+    return false;
+}
+
 QString BridgeManager::_resolveBridgeDir() const
 {
     const QString appDir = QCoreApplication::applicationDirPath();
@@ -226,8 +234,11 @@ void BridgeManager::startBridge()
         _log(QStringLiteral("bridge가 이미 실행 중입니다."));
         return;
     }
+    _setMultiMode(false);
     _setAutoMode(true);
     _setTargetDroneIndex(0);
+    _clearAllDrones();
+    _setSysidConflict(false);
     _setScanning(true);
     _setStatusMessage(QStringLiteral("자동 탐색중..."));
     _launchBridgeWithArgs({});
@@ -241,6 +252,7 @@ void BridgeManager::stopBridge()
         _setRunning(false);
         _setScanning(false);
         _setActiveDroneIndex(0);
+        _clearAllDrones();
         if (!_pendingRestartAfterStop) {
             _setStatusMessage(QStringLiteral("중지됨"));
         }
@@ -258,12 +270,18 @@ void BridgeManager::restartBridge()
 {
     _crashCount = 0;
     QStringList extraArgs;
-    if (!_autoMode && _targetDroneIndex > 0) {
+    if (_multiMode) {
+        extraArgs << QStringLiteral("--multi");
+    } else if (!_autoMode && _targetDroneIndex > 0) {
         extraArgs << QStringLiteral("--fc") << QStringLiteral("%1:%2").arg(_fcHost).arg(portForDrone(_targetDroneIndex));
     }
     _setScanning(true);
     _setActiveDroneIndex(0);
-    _setStatusMessage(_autoMode ? QStringLiteral("자동 탐색중...") : QStringLiteral("%1호기 연결중...").arg(_targetDroneIndex));
+    _clearAllDrones();
+    _setSysidConflict(false);
+    _setStatusMessage(_multiMode
+                          ? QStringLiteral("3기 동시 탐색중...")
+                          : (_autoMode ? QStringLiteral("자동 탐색중...") : QStringLiteral("%1호기 연결중...").arg(_targetDroneIndex)));
     _launchBridgeWithArgs(extraArgs);
 }
 
@@ -272,14 +290,35 @@ void BridgeManager::autoConnectDrone()
     cancelConnect();
     _crashCount = 0;
     _pendingPort = 0;
+    _setMultiMode(false);
     _setAutoMode(true);
     _setTargetDroneIndex(0);
     _setActiveDroneIndex(0);
+    _clearAllDrones();
+    _setSysidConflict(false);
     _setScanning(true);
     _setConnectWarningVisible(false);
     _setStatusMessage(QStringLiteral("자동 탐색중 (1~3호기)"));
     _log(QStringLiteral("자동 탐색 모드 시작 (%1:1472~1474)").arg(_fcHost));
     _launchBridgeWithArgs({});
+}
+
+void BridgeManager::connectAllDrones()
+{
+    cancelConnect();
+    _crashCount = 0;
+    _pendingPort = 0;
+    _setAutoMode(false);
+    _setMultiMode(true);
+    _setTargetDroneIndex(0);
+    _setActiveDroneIndex(0);
+    _clearAllDrones();
+    _setSysidConflict(false);
+    _setScanning(true);
+    _setConnectWarningVisible(false);
+    _setStatusMessage(QStringLiteral("동시 연결 대기중 (0/3)"));
+    _log(QStringLiteral("3기 동시 연결 모드 시작 (%1:1472, 1473, 1474)").arg(_fcHost));
+    _launchBridgeWithArgs({ QStringLiteral("--multi") });
 }
 
 void BridgeManager::connectDrone(int droneNumber)
@@ -289,6 +328,7 @@ void BridgeManager::connectDrone(int droneNumber)
         _log(QStringLiteral("잘못된 기체 번호: %1").arg(droneNumber));
         return;
     }
+    _setMultiMode(false);
     _setAutoMode(false);
     _setTargetDroneIndex(droneNumber);
     connectLink(port);
@@ -312,11 +352,14 @@ void BridgeManager::connectLink(int port)
     const int droneNo = droneForPort(port);
     _pendingPort = port;
     _crashCount = 0;
+    _setMultiMode(false);
     if (droneNo > 0) {
         _setAutoMode(false);
         _setTargetDroneIndex(droneNo);
     }
     _setActiveDroneIndex(0);
+    _clearAllDrones();
+    _setSysidConflict(false);
     _setConnectWarningVisible(false);
     _setSwitchingSsid(true);
     _setScanning(true);
@@ -357,6 +400,8 @@ void BridgeManager::cancelConnect()
     if (!_running) {
         _setScanning(false);
         _setStatusMessage(QStringLiteral("대기중"));
+    } else if (_multiMode) {
+        _setStatusMessage(QStringLiteral("동시 연결 (%1/3)").arg(connectedDroneCount()));
     } else if (_activeDroneIndex > 0) {
         _setScanning(false);
         _setStatusMessage(QStringLiteral("%1호기 연결됨").arg(_activeDroneIndex));
@@ -377,6 +422,8 @@ void BridgeManager::disconnectDatalink()
         return;
     }
     _setActiveDroneIndex(0);
+    _clearAllDrones();
+    _setSysidConflict(false);
     _setScanning(false);
     _setStatusMessage(QStringLiteral("무선 해제중..."));
     _log(QStringLiteral("데이터링크 무선 연결 해제 요청"));
@@ -430,6 +477,7 @@ void BridgeManager::shutdown()
     _setRunning(false);
     _setScanning(false);
     _setActiveDroneIndex(0);
+    _clearAllDrones();
 }
 
 void BridgeManager::_processStarted()
@@ -437,7 +485,9 @@ void BridgeManager::_processStarted()
     _setRunning(true);
     _setScanning(true);
     _crashResetTimer.start(kCrashCountResetMsecs);
-    if (_activeDroneIndex == 0) {
+    if (_multiMode) {
+        _setStatusMessage(QStringLiteral("동시 연결 대기중 (0/3)"));
+    } else if (_activeDroneIndex == 0) {
         _setStatusMessage(_autoMode ? QStringLiteral("자동 탐색중...") : QStringLiteral("%1호기 대기중...").arg(_targetDroneIndex));
     }
     _log(QStringLiteral("bridge 실행됨 (PID=%1)").arg(_process ? _process->processId() : -1));
@@ -464,25 +514,74 @@ void BridgeManager::_processReadyRead()
 
 void BridgeManager::_handleStdoutLine(const QString &line)
 {
+    static const QString peerUpPrefix = QStringLiteral("__GD_FC_PEER_UP__:");
+    static const QString peerDownPrefix = QStringLiteral("__GD_FC_PEER_DOWN__:");
     static const QString lockedPrefix = QStringLiteral("__GD_FC_LOCKED__:");
-    if (line.startsWith(lockedPrefix)) {
+    static const QString conflictPrefix = QStringLiteral("__GD_SYSID_CONFLICT__:");
+
+    if (line.startsWith(peerUpPrefix)) {
+        const QString rest = line.mid(peerUpPrefix.size()).trimmed();
+        const QStringList parts = rest.split(QLatin1Char(':'));
+        if (parts.size() >= 2) {
+            const int port = parts[1].toInt();
+            const int droneNo = droneForPort(port);
+            if (droneNo > 0) {
+                _setDroneConnected(droneNo, true);
+                if (_activeDroneIndex == 0) {
+                    _setActiveDroneIndex(droneNo);
+                }
+            }
+            _setScanning(connectedDroneCount() < 3);
+            _setStatusMessage(QStringLiteral("동시 연결 (%1/3)").arg(connectedDroneCount()));
+            _log(QStringLiteral("동시 연결: %1호기 온라인 (%2)").arg(droneNo).arg(rest));
+        }
+    } else if (line.startsWith(peerDownPrefix)) {
+        const QString rest = line.mid(peerDownPrefix.size()).trimmed();
+        const int colon = rest.lastIndexOf(QLatin1Char(':'));
+        if (colon > 0) {
+            const int port = rest.mid(colon + 1).toInt();
+            const int droneNo = droneForPort(port);
+            if (droneNo > 0) {
+                _setDroneConnected(droneNo, false);
+            }
+            _setScanning(true);
+            _setStatusMessage(QStringLiteral("동시 연결 (%1/3)").arg(connectedDroneCount()));
+            _log(QStringLiteral("동시 연결: %1호기 응답 끊김 (%2)").arg(droneNo).arg(rest));
+        }
+    } else if (line.startsWith(lockedPrefix)) {
         const QString addr = line.mid(lockedPrefix.size()).trimmed();
         const int colon = addr.lastIndexOf(QLatin1Char(':'));
         if (colon > 0) {
             const int port = addr.mid(colon + 1).toInt();
             const int droneNo = droneForPort(port);
-            _setScanning(false);
+            if (!_multiMode) {
+                _clearAllDrones();
+                if (droneNo > 0) {
+                    _setDroneConnected(droneNo, true);
+                }
+                _setScanning(false);
+                _setStatusMessage(droneNo > 0
+                                      ? QStringLiteral("%1호기 연결됨").arg(droneNo)
+                                      : QStringLiteral("연결됨 (%1)").arg(port));
+            }
             _setActiveDroneIndex(droneNo);
-            _setStatusMessage(droneNo > 0
-                                  ? QStringLiteral("%1호기 연결됨").arg(droneNo)
-                                  : QStringLiteral("연결됨 (%1)").arg(port));
-            _log(QStringLiteral("FC 자동 확정: %1 (%2호기)").arg(addr).arg(droneNo));
+            _log(QStringLiteral("FC 확정: %1 (%2호기)").arg(addr).arg(droneNo));
         }
     } else if (line == QStringLiteral("__GD_FC_LOST__")) {
         _setActiveDroneIndex(0);
+        if (!_multiMode) {
+            _clearAllDrones();
+        }
         _setScanning(true);
-        _setStatusMessage(_autoMode ? QStringLiteral("자동 탐색중...") : QStringLiteral("%1호기 재연결중...").arg(_targetDroneIndex));
+        _setStatusMessage(_multiMode
+                              ? QStringLiteral("동시 연결 대기중 (0/3)")
+                              : (_autoMode ? QStringLiteral("자동 탐색중...") : QStringLiteral("%1호기 재연결중...").arg(_targetDroneIndex)));
         _log(QStringLiteral("FC 응답 끊김 -- 재탐색 시작"));
+    } else if (line.startsWith(conflictPrefix)) {
+        _setSysidConflict(true);
+        _log(QStringLiteral("SYSID 중복 경고: %1").arg(line.mid(conflictPrefix.size())));
+    } else if (line == QStringLiteral("__GD_SYSID_OK__")) {
+        _setSysidConflict(false);
     }
 }
 
@@ -505,6 +604,7 @@ void BridgeManager::_processFinished(int exitCode, QProcess::ExitStatus exitStat
         _stopping = false;
         _setScanning(false);
         _setActiveDroneIndex(0);
+        _clearAllDrones();
         _setStatusMessage(QStringLiteral("중지됨"));
         _log(QStringLiteral("bridge 정상 종료 (code=%1)").arg(exitCode));
         return;
@@ -552,7 +652,6 @@ void BridgeManager::_ssidProcessFinished(int exitCode, QProcess::ExitStatus)
     _ssidTimeoutTimer.stop();
     _setSwitchingSsid(false);
     const int droneNo = droneForPort(_pendingPort);
-    // rc == 0: SSID switched/linked, rc == 20: no datalink (proceed directly to 192.168.50.35:<port>)
     if (exitCode == 0 || exitCode == 20) {
         const QString endpoint = QStringLiteral("%1:%2").arg(_fcHost).arg(_pendingPort);
         _setScanning(true);
@@ -605,7 +704,9 @@ void BridgeManager::_restartTimerTimeout()
 {
     if (!_shuttingDown && !_stopping) {
         QStringList extraArgs;
-        if (!_autoMode && _targetDroneIndex > 0) {
+        if (_multiMode) {
+            extraArgs << QStringLiteral("--multi");
+        } else if (!_autoMode && _targetDroneIndex > 0) {
             extraArgs << QStringLiteral("--fc") << QStringLiteral("%1:%2").arg(_fcHost).arg(portForDrone(_targetDroneIndex));
         }
         _launchBridgeWithArgs(extraArgs);
@@ -644,6 +745,14 @@ void BridgeManager::_setAutoMode(bool value)
     }
 }
 
+void BridgeManager::_setMultiMode(bool value)
+{
+    if (_multiMode != value) {
+        _multiMode = value;
+        emit multiModeChanged(_multiMode);
+    }
+}
+
 void BridgeManager::_setActiveDroneIndex(int index)
 {
     if (_activeDroneIndex != index) {
@@ -657,6 +766,40 @@ void BridgeManager::_setTargetDroneIndex(int index)
     if (_targetDroneIndex != index) {
         _targetDroneIndex = index;
         emit targetDroneIndexChanged(_targetDroneIndex);
+    }
+}
+
+void BridgeManager::_setDroneConnected(int droneNumber, bool connected)
+{
+    if (droneNumber < 1 || droneNumber > 3) {
+        return;
+    }
+    const int idx = droneNumber - 1;
+    if (_droneConnected[idx] != connected) {
+        _droneConnected[idx] = connected;
+        emit droneConnectionsChanged();
+    }
+}
+
+void BridgeManager::_clearAllDrones()
+{
+    bool changed = false;
+    for (int i = 0; i < 3; ++i) {
+        if (_droneConnected[i]) {
+            _droneConnected[i] = false;
+            changed = true;
+        }
+    }
+    if (changed) {
+        emit droneConnectionsChanged();
+    }
+}
+
+void BridgeManager::_setSysidConflict(bool conflict)
+{
+    if (_sysidConflict != conflict) {
+        _sysidConflict = conflict;
+        emit sysidConflictChanged(_sysidConflict);
     }
 }
 

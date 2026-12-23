@@ -25,12 +25,15 @@ RowLayout {
 
     QGCPalette { id: qgcPal }
 
-    readonly property bool _hasBridge: typeof bridgeManager !== "undefined" && bridgeManager !== null
-    readonly property int  _activeDrone: _hasBridge ? bridgeManager.activeDroneIndex : 0
-    readonly property int  _targetDrone: _hasBridge ? bridgeManager.targetDroneIndex : 0
-    readonly property bool _autoMode:    _hasBridge ? bridgeManager.autoMode : false
-    readonly property bool _switching:   _hasBridge ? bridgeManager.switchingSsid : false
-    readonly property bool _scanning:    _hasBridge ? bridgeManager.scanning : false
+    readonly property bool _hasBridge:    typeof bridgeManager !== "undefined" && bridgeManager !== null
+    readonly property int  _activeDrone:  _hasBridge ? bridgeManager.activeDroneIndex : 0
+    readonly property int  _targetDrone:  _hasBridge ? bridgeManager.targetDroneIndex : 0
+    readonly property bool _autoMode:     _hasBridge ? bridgeManager.autoMode : false
+    readonly property bool _multiMode:    _hasBridge ? bridgeManager.multiMode : false
+    readonly property int  _connCount:    _hasBridge ? bridgeManager.connectedDroneCount : 0
+    readonly property bool _sysidConflict: _hasBridge ? bridgeManager.sysidConflict : false
+    readonly property bool _switching:    _hasBridge ? bridgeManager.switchingSsid : false
+    readonly property bool _scanning:     _hasBridge ? bridgeManager.scanning : false
 
     QGCLabel {
         id:                 mainStatusLabel
@@ -159,16 +162,16 @@ RowLayout {
             color:          _autoMode && (_scanning || _activeDrone === 0) ? "#1E64C8" : "#2C323D"
             border.color:   _autoMode ? "#4D94FF" : "#5A6270"
             border.width:   1
-            implicitWidth:  autoLbl.implicitWidth + 16
-            implicitHeight: Math.round(ScreenTools.toolbarHeight * 0.56)
+            implicitWidth:  autoLbl.implicitWidth + 14
+            implicitHeight: Math.round(ScreenTools.toolbarHeight * 0.54)
             visible:        !_activeVehicle
 
             QGCLabel {
                 id:                 autoLbl
                 anchors.centerIn:   parent
-                text:               (_autoMode && _scanning) ? qsTr("자동 탐색중...") : qsTr("자동")
+                text:               (_autoMode && _scanning) ? qsTr("자동...") : qsTr("자동")
                 font.bold:          true
-                font.pointSize:     ScreenTools.smallFontPointSize * 1.05
+                font.pointSize:     ScreenTools.smallFontPointSize * 1.02
                 color:              "#FFFFFF"
             }
 
@@ -183,6 +186,37 @@ RowLayout {
             }
         }
 
+        // Simultaneous 3-drone button (1472 + 1473 + 1474)
+        Rectangle {
+            radius:         4
+            color:          _multiMode
+                            ? (_connCount >= 1 ? "#1E8449" : "#1E64C8")
+                            : "#2C323D"
+            border.color:   _multiMode ? (_connCount >= 1 ? "#2ECC71" : "#4D94FF") : "#4D94FF"
+            border.width:   _multiMode ? 1.5 : 1
+            implicitWidth:  multiLbl.implicitWidth + 14
+            implicitHeight: Math.round(ScreenTools.toolbarHeight * (_activeVehicle ? 0.48 : 0.54))
+
+            QGCLabel {
+                id:                 multiLbl
+                anchors.centerIn:   parent
+                text:               _multiMode ? (qsTr("동시 ") + _connCount + "/3") : qsTr("동시")
+                font.bold:          true
+                font.pointSize:     _activeVehicle ? ScreenTools.smallFontPointSize * 0.96 : ScreenTools.smallFontPointSize * 1.02
+                color:              "#FFFFFF"
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape:  Qt.PointingHandCursor
+                onClicked: {
+                    if (_hasBridge) {
+                        bridgeManager.connectAllDrones()
+                    }
+                }
+            }
+        }
+
         // 1호기 / 2호기 / 3호기 quick-connect & quick-switch buttons
         Repeater {
             model: [
@@ -192,8 +226,13 @@ RowLayout {
             ]
 
             delegate: Rectangle {
-                readonly property bool isActive:    _activeDrone === modelData.num
-                readonly property bool isTargeting: !_autoMode && _targetDrone === modelData.num && (_switching || _scanning)
+                readonly property bool isConnected: _hasBridge && (
+                    (modelData.num === 1 && bridgeManager.drone1Connected) ||
+                    (modelData.num === 2 && bridgeManager.drone2Connected) ||
+                    (modelData.num === 3 && bridgeManager.drone3Connected)
+                )
+                readonly property bool isActive:    isConnected || _activeDrone === modelData.num
+                readonly property bool isTargeting: !_autoMode && !_multiMode && _targetDrone === modelData.num && (_switching || _scanning)
 
                 radius:         4
                 color:          isActive ? "#1E8449"
@@ -203,15 +242,15 @@ RowLayout {
                                 : (isTargeting ? "#F39C12"
                                 : "#4D94FF")
                 border.width:   isActive || isTargeting ? 1.5 : 1
-                implicitWidth:  droneBtnLbl.implicitWidth + 18
-                implicitHeight: Math.round(ScreenTools.toolbarHeight * (_activeVehicle ? 0.48 : 0.56))
+                implicitWidth:  droneBtnLbl.implicitWidth + 16
+                implicitHeight: Math.round(ScreenTools.toolbarHeight * (_activeVehicle ? 0.48 : 0.54))
 
                 QGCLabel {
                     id:                 droneBtnLbl
                     anchors.centerIn:   parent
                     text:               isTargeting ? (modelData.label + "...") : modelData.label
                     font.bold:          true
-                    font.pointSize:     _activeVehicle ? ScreenTools.smallFontPointSize : (ScreenTools.smallFontPointSize * 1.08)
+                    font.pointSize:     _activeVehicle ? ScreenTools.smallFontPointSize : (ScreenTools.smallFontPointSize * 1.05)
                     color:              "#FFFFFF"
                 }
 
@@ -224,6 +263,26 @@ RowLayout {
                         }
                     }
                 }
+            }
+        }
+
+        // SYSID conflict warning pill (when multiple drones share same MAV_SYS_ID)
+        Rectangle {
+            radius:         4
+            color:          "#9C5A00"
+            border.color:   "#F39C12"
+            border.width:   1
+            implicitWidth:  sysidWarnLbl.implicitWidth + 12
+            implicitHeight: Math.round(ScreenTools.toolbarHeight * 0.46)
+            visible:        _sysidConflict
+
+            QGCLabel {
+                id:                 sysidWarnLbl
+                anchors.centerIn:   parent
+                text:               qsTr("SYSID 중복")
+                font.bold:          true
+                font.pointSize:     ScreenTools.smallFontPointSize * 0.9
+                color:              "#FFFFFF"
             }
         }
 
