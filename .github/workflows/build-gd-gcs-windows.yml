@@ -31,13 +31,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Qt 6.11.1 (MSVC 2022) via aqtinstall
+      - name: Install Qt 6.10.1 (MSVC 2022) via aqtinstall
         run: |
           python -m pip install --upgrade pip aqtinstall
-          python -m aqt install-qt windows desktop 6.11.1 win64_msvc2022_64 `
+          python -m aqt install-qt windows desktop 6.10.1 win64_msvc2022_64 `
             -O "$env:GITHUB_WORKSPACE\Qt" `
             -m qtgraphs qtlocation qtpositioning qtspeech qtmultimedia qtserialport qtimageformats qtshadertools qtconnectivity qtquick3d qtsensors qtscxml qtwebsockets qthttpserver
-          $qtDir = "$env:GITHUB_WORKSPACE\Qt\6.11.1\msvc2022_64"
+          if ($LASTEXITCODE -ne 0) {
+            throw "aqtinstall failed with exit code $LASTEXITCODE"
+          }
+          $qtDir = "$env:GITHUB_WORKSPACE\Qt\6.10.1\msvc2022_64"
           if (-not (Test-Path $qtDir)) {
             throw "Qt install directory not found: $qtDir"
           }
