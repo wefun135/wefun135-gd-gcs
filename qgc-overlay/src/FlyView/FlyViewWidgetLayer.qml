@@ -302,7 +302,7 @@ Item {
 
         property var  _ds:          _activeVehicle ? _activeVehicle.distanceSensors : null
         property real _dist:        (_ds && _ds.rotationNone) ? _ds.rotationNone.rawValue : NaN
-        property bool _hasFront:    _activeVehicle && _ds && _ds.telemetryAvailable && !isNaN(_dist) && _dist > 0.05 && _dist < 100.0
+        property bool _hasFront:    _activeVehicle && _ds && _ds.telemetryAvailable && !isNaN(_dist) && _dist > 0.05 && _dist <= 10.0
         property int  _level:       !_hasFront ? 0 : (_dist < 2.0 ? 3 : (_dist < 5.0 ? 2 : 1))
         // 1 = Safe (green), 2 = Caution (amber), 3 = Danger (red)
         property color _accent:     _level === 3 ? "#E74C3C" : (_level === 2 ? "#F39C12" : "#2ECC71")
