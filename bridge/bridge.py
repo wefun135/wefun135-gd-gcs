@@ -2185,7 +2185,20 @@ class Bridge:
             if cmd == mav.MAV_CMD_REQUEST_MESSAGE:
                 mid = int(m.param1)
                 if mid == mav.MAVLINK_MSG_ID_GIMBAL_MANAGER_INFORMATION:
-                    self._send_mav(self.tx_mav.gimbal_manager_information_encode(0, GIMBAL_CAP, lk.compid, -90.0, 25.0, -170.0, 170.0))
+                    self._send_mav(
+                        self.tx_mav.gimbal_manager_information_encode(
+                            int(time.monotonic() * 1000) & 0xFFFFFFFF,
+                            GIMBAL_CAP,
+                            1,
+                            math.radians(-45.0),
+                            math.radians(45.0),
+                            math.radians(-90.0),
+                            math.radians(25.0),
+                            math.radians(-170.0),
+                            math.radians(170.0),
+                        ),
+                        compid=lk.compid,
+                    )
                 elif mid == mav.MAVLINK_MSG_ID_CAMERA_INFORMATION:
                     self._send_mav(
                         self.tx_mav.camera_information_encode(
@@ -2346,10 +2359,16 @@ class Bridge:
                     last_att = now
                     for lk in self.gimbals:
                         if lk.connected:
+                            t_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
+                            flags = mav.GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME
                             q = euler_to_quat(math.radians(lk.roll), math.radians(lk.pitch), math.radians(lk.yaw))
                             self._send_mav(
+                                self.tx_mav.gimbal_manager_status_encode(t_ms, flags, 1, 0, 0, 0, 0),
+                                compid=lk.compid,
+                            )
+                            self._send_mav(
                                 self.tx_mav.gimbal_device_attitude_status_encode(
-                                    0, 0, int(time.monotonic() * 1000) & 0xFFFFFFFF, q, 0.0, 0.0, 0.0, 0, 0
+                                    0, 0, t_ms, flags, q, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 1
                                 ),
                                 compid=lk.compid,
                             )
