@@ -162,14 +162,14 @@ RowLayout {
             color:          _autoMode && (_scanning || _activeDrone === 0) ? "#1E64C8" : "#2C323D"
             border.color:   _autoMode ? "#4D94FF" : "#5A6270"
             border.width:   1
-            implicitWidth:  autoLbl.implicitWidth + 14
+            implicitWidth:  autoLbl.implicitWidth + 18
             implicitHeight: Math.round(ScreenTools.toolbarHeight * 0.54)
             visible:        !_activeVehicle
 
             QGCLabel {
                 id:                 autoLbl
                 anchors.centerIn:   parent
-                text:               (_autoMode && _scanning) ? qsTr("자동...") : qsTr("자동")
+                text:               (_autoMode && _scanning) ? qsTr("자동 연결") : qsTr("자동")
                 font.bold:          true
                 font.pointSize:     ScreenTools.smallFontPointSize * 1.02
                 color:              "#FFFFFF"

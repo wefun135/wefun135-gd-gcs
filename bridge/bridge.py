@@ -979,6 +979,8 @@ class GimbalLink:
 
     def set_active_candidate(self, cand: tuple[str, int] | None) -> None:
         self.active_candidate = cand
+        if cand is not None and not self.connected:
+            self.ip, self.port = cand
 
     def _close(self) -> None:
         s = self.sock
@@ -1346,11 +1348,15 @@ class FcModeLink:
         self.fc_base_mode = 0
         self.last_rx = 0.0
         self._t_probe = 0.0
+        self._fast_probe_until = 0.0
         self._t_hb = 0.0
         self.n_rx_bytes = 0
         self.n_tx = 0
         self.n_tx_bytes = 0
         self.n_fwd = 0
+        self.n_dist_sensor = 0
+        self._dist_report_t = time.time()
+        self._ds_requested_key: tuple[tuple[str, int], int] | None = None
         self.nav: dict[str, tuple[object, float]] = {}
         self.terrain: TerrainProvider | None = None
         self.sim_gps: SimGps | None = None
@@ -1394,6 +1400,10 @@ class FcModeLink:
                 pass
             self.sock = None
 
+    def trigger_fast_probe(self, duration_s: float = 8.0) -> None:
+        self._t_probe = 0.0
+        self._fast_probe_until = max(self._fast_probe_until, time.time() + max(0.0, duration_s))
+
     def _heartbeat_pkt(self) -> bytes:
         assert self.encoder is not None
         return self.encoder.heartbeat_encode(
@@ -1407,6 +1417,32 @@ class FcModeLink:
         s.sendto(pkt, addr)
         self.n_tx += 1
         self.n_tx_bytes += len(pkt)
+
+    def _request_distance_sensor_10hz(self, addr: tuple[str, int], sysid: int) -> None:
+        if not self.encoder or sysid <= 0:
+            return
+        key = (addr, sysid)
+        if self._ds_requested_key == key:
+            return
+        pkt = self.encoder.command_long_encode(
+            sysid,
+            mav.MAV_COMP_ID_AUTOPILOT1,
+            mav.MAV_CMD_SET_MESSAGE_INTERVAL,
+            0,
+            float(mav.MAVLINK_MSG_ID_DISTANCE_SENSOR),
+            100000.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ).pack(self.encoder)
+        try:
+            self._sendto(pkt, addr)
+            self._ds_requested_key = key
+            LOG.info("[FC] DISTANCE_SENSOR 10Hz 요청 전송 (%s:%d, sysid=%d)", addr[0], addr[1], sysid)
+        except OSError as e:
+            LOG.debug("[FC] DISTANCE_SENSOR 10Hz 요청 실패: %s", e)
 
     def _check_sysid_conflict(self) -> None:
         by_sysid: dict[int, list[int]] = {}
@@ -1474,12 +1510,16 @@ class FcModeLink:
                             self.on_state_change(True)
                     elif mt == "HEARTBEAT" and sid > 0 and peer["sysid"] == sid:
                         self._check_sysid_conflict()
+                    if cand_addr == self.fc_addr and peer["sysid"] > 0:
+                        self._request_distance_sensor_10hz(cand_addr, peer["sysid"])
                     if mt == "HEARTBEAT" and m.get_srcComponent() == mav.MAV_COMP_ID_AUTOPILOT1:
                         peer["base_mode"] = m.base_mode
                         if cand_addr == self.fc_addr:
                             self.fc_base_mode = m.base_mode
                     elif cand_addr == self.fc_addr and mt in ("GLOBAL_POSITION_INT", "GPS_RAW_INT", "ATTITUDE", "ALTITUDE", "HOME_POSITION"):
                         self.nav[mt] = (m, now)
+                    elif cand_addr == self.fc_addr and mt == "DISTANCE_SENSOR":
+                        self.n_dist_sensor += 1
 
     def poll(self) -> None:
         if not self.parser:
@@ -1525,10 +1565,14 @@ class FcModeLink:
                     print(f"__GD_FC_LOCKED__:{addr[0]}:{addr[1]}", flush=True)
                     if self.on_state_change:
                         self.on_state_change(True)
+                if self.fc_addr is not None and self.fc_sysid > 0:
+                    self._request_distance_sensor_10hz(self.fc_addr, self.fc_sysid)
                 if mt == "HEARTBEAT" and m.get_srcComponent() == mav.MAV_COMP_ID_AUTOPILOT1:
                     self.fc_base_mode = m.base_mode
                 elif mt in ("GLOBAL_POSITION_INT", "GPS_RAW_INT", "ATTITUDE", "ALTITUDE", "HOME_POSITION"):
                     self.nav[mt] = (m, now)
+                elif mt == "DISTANCE_SENSOR":
+                    self.n_dist_sensor += 1
 
     def service(self, now: float) -> None:
         if self.multi and self.peer_socks:
@@ -1549,13 +1593,15 @@ class FcModeLink:
                             self.fc_addr = None
                             self.fc_candidate_index = None
                             self.fc_sysid = 0
+                            self._ds_requested_key = None
                             print("__GD_FC_LOST__", flush=True)
                             if self.on_state_change:
                                 self.on_state_change(False)
                     self._check_sysid_conflict()
             # Keep heartbeats for connected peers & probe unconnected candidates
             pkt = self._heartbeat_pkt()
-            need_probe = (now - self._t_probe >= self.probe_interval)
+            probe_iv = min(self.probe_interval, 0.4) if now < self._fast_probe_until else self.probe_interval
+            need_probe = (now - self._t_probe >= probe_iv)
             if need_probe:
                 self._t_probe = now
             for cand_addr in self.candidates:
@@ -1580,11 +1626,13 @@ class FcModeLink:
             self.fc_addr = None
             self.fc_candidate_index = None
             self.fc_sysid = 0
+            self._ds_requested_key = None
             print("__GD_FC_LOST__", flush=True)
             if self.on_state_change:
                 self.on_state_change(False)
         if self.fc_addr is None:
-            if now - self._t_probe >= self.probe_interval:
+            probe_iv = min(self.probe_interval, 0.4) if now < self._fast_probe_until else self.probe_interval
+            if now - self._t_probe >= probe_iv:
                 self._t_probe = now
                 pkt = self._heartbeat_pkt()
                 for addr in self.candidates:
@@ -1711,6 +1759,7 @@ class SignalMonitor:
         self._freq: int | None = None
         self._consec_both99 = 0
         self._ssh_client = None
+        self._ssh_lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -1795,22 +1844,24 @@ class SignalMonitor:
         return rc, out, err
 
     def _ssh_close(self) -> None:
-        if self._ssh_client is not None:
-            try:
-                self._ssh_client.close()
-            except Exception:
-                pass
-            self._ssh_client = None
+        with self._ssh_lock:
+            if self._ssh_client is not None:
+                try:
+                    self._ssh_client.close()
+                except Exception:
+                    pass
+                self._ssh_client = None
 
     def _run_ssh(self, remote_cmd: str, timeout: float = 10.0) -> tuple[int, str, str]:
         if not self.host:
             return -1, "", "no host"
         if paramiko is not None:
-            try:
-                return self._run_ssh_paramiko(self.host, remote_cmd, timeout=timeout)
-            except Exception as e:
-                self._ssh_close()
-                return -1, "", str(e)
+            with self._ssh_lock:
+                try:
+                    return self._run_ssh_paramiko(self.host, remote_cmd, timeout=timeout)
+                except Exception as e:
+                    self._ssh_close()
+                    return -1, "", str(e)
         # Fallback: system /usr/bin/ssh (only when no password auth is needed or sshpass exists)
         ssh_bin = shutil.which("ssh")
         if not ssh_bin:
@@ -1914,6 +1965,46 @@ class SignalMonitor:
         if self.ssh_enabled:
             return self._ensure_ssid_ssh(target_ssid, arp_host=arp_host, wait_s=wait_s)
         return False, "ssh_disabled"
+
+    def auto_connect_best_ssid(self, arp_host: str = "", wait_s: float = 10.0) -> str | None:
+        """Scan wireless link and connect to strongest configured drone SSID when disconnected."""
+        if not self.enabled or not self.ssh_enabled or not self.port_ssids:
+            return None
+        if not self.resolve_host(timeout=1.0):
+            return None
+        iface = self._safe_iface()
+        allowed = set(self.port_ssids.values())
+        # Check current association first; don't disturb an active drone link
+        rc, st_out, _ = self._run_ssh(f"wpa_cli -i {iface} status 2>&1 || true", timeout=5.0)
+        if rc == 0 and "wpa_state=COMPLETED" in st_out:
+            m_ssid = re.search(r"^ssid=(.+)$", st_out, re.MULTILINE)
+            return m_ssid.group(1).strip() if m_ssid else None
+        # Trigger scan and pick strongest matching GIS_TOP_DRONE* SSID
+        self._run_ssh(f"wpa_cli -i {iface} scan >/dev/null 2>&1 || true", timeout=5.0)
+        time.sleep(2.2)
+        rc, res_out, _ = self._run_ssh(f"wpa_cli -i {iface} scan_results 2>&1 || true", timeout=5.0)
+        if rc != 0:
+            return None
+        candidates: list[tuple[int, str]] = []
+        for line in res_out.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 5:
+                continue
+            ssid = parts[4].strip()
+            if ssid in allowed:
+                try:
+                    sig_lvl = int(parts[2].strip())
+                except ValueError:
+                    sig_lvl = -999
+                candidates.append((sig_lvl, ssid))
+        if not candidates:
+            LOG.info("신호링크 자동탐색: 켜져 있는 드론 SSID 없음 (후보: %s)", ", ".join(sorted(allowed)))
+            return None
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        best_sig, best_ssid = candidates[0]
+        LOG.info("신호링크 자동탐색: '%s' 감지 (신호=%d) -- 자동 연결 시도", best_ssid, best_sig)
+        ok, _reason = self._ensure_ssid_ssh(best_ssid, arp_host=arp_host, wait_s=wait_s)
+        return best_ssid if ok else None
 
     def _fetch_ssh(self) -> tuple[int | None, int | None]:
         iface = self._safe_iface()
@@ -2130,6 +2221,8 @@ class Bridge:
         self.rtsp_port = int(cfg.get("rtsp_port", 554))
         self.default_active = int(cfg.get("default_active", 154))
         self._sensor_idx = 0
+        self._cam_stream_sent_ip: str | None = None
+        self._last_pitchyaw_log_t = 0.0
 
         self.terrain = TerrainProvider(DEM_DIR)
         self.sim_gps = SimGps(int(cfg.get("sim_gps_port", 0)))
@@ -2235,6 +2328,52 @@ class Bridge:
 
         threading.Thread(target=_reader, name="StdinWatch", daemon=True).start()
 
+    def _send_camera_info(self, lk: GimbalLink) -> None:
+        self._send_mav(
+            self.tx_mav.camera_information_encode(
+                int(time.monotonic() * 1000) & 0xFFFFFFFF,
+                _uint8_32("Viewpro"),
+                _uint8_32(lk.name),
+                1,
+                0.0,
+                0.0,
+                0.0,
+                1920,
+                1080,
+                0,
+                CAMERA_CAP_TRACKING,
+                1,
+                b"",
+                1,
+                1,
+            ),
+            compid=100,
+        )
+
+    def _send_video_stream_info(self, lk: GimbalLink) -> None:
+        ip = lk.active_candidate[0] if lk.active_candidate else lk.ip
+        uri = f"rtsp://{ip}:{self.rtsp_port}/live"
+        self._send_mav(
+            self.tx_mav.video_stream_information_encode(
+                1,
+                1,
+                mav.VIDEO_STREAM_TYPE_RTSP,
+                mav.VIDEO_STREAM_STATUS_FLAGS_RUNNING,
+                30.0,
+                1920,
+                1080,
+                4000,
+                0,
+                80,
+                b"A10T",
+                uri.encode("ascii")[:160],
+                mav.VIDEO_STREAM_ENCODING_H264,
+                1,
+            ),
+            compid=100,
+        )
+        LOG.info("[CAM] VIDEO_STREAM_INFORMATION uri=%s (connected=%s)", uri, lk.connected)
+
     def _handle_qgc_msg(self, m) -> None:
         mt = m.get_type()
         lk = self.active_gimbal()
@@ -2264,26 +2403,7 @@ class Bridge:
                     handled = True
                 elif mid == mav.MAVLINK_MSG_ID_CAMERA_INFORMATION:
                     ack_comp = 100
-                    self._send_mav(
-                        self.tx_mav.camera_information_encode(
-                            int(time.monotonic() * 1000) & 0xFFFFFFFF,
-                            _uint8_32("Viewpro"),
-                            _uint8_32(lk.name),
-                            1,
-                            0.0,
-                            0.0,
-                            0.0,
-                            1920,
-                            1080,
-                            0,
-                            CAMERA_CAP_TRACKING,
-                            1,
-                            b"",
-                            1,
-                            1,
-                        ),
-                        compid=100,
-                    )
+                    self._send_camera_info(lk)
                     handled = True
                 elif mid == mav.MAVLINK_MSG_ID_CAMERA_SETTINGS:
                     ack_comp = 100
@@ -2300,32 +2420,25 @@ class Bridge:
                     handled = True
                 elif mid == mav.MAVLINK_MSG_ID_VIDEO_STREAM_INFORMATION:
                     ack_comp = 100
-                    uri = f"rtsp://{lk.ip}:{self.rtsp_port}/live"
-                    self._send_mav(
-                        self.tx_mav.video_stream_information_encode(
-                            1,
-                            1,
-                            mav.VIDEO_STREAM_TYPE_RTSP,
-                            mav.VIDEO_STREAM_STATUS_FLAGS_RUNNING,
-                            30.0,
-                            1920,
-                            1080,
-                            4000,
-                            0,
-                            80,
-                            b"A10T",
-                            uri.encode("ascii")[:160],
-                            mav.VIDEO_STREAM_ENCODING_H264,
-                            1,
-                        ),
-                        compid=100,
-                    )
+                    self._send_video_stream_info(lk)
                     handled = True
                 if handled:
                     self._send_mav(
                         self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
                         compid=ack_comp,
                     )
+            elif cmd == mav.MAV_CMD_REQUEST_CAMERA_INFORMATION:
+                self._send_camera_info(lk)
+                self._send_mav(
+                    self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
+                    compid=100,
+                )
+            elif cmd == mav.MAV_CMD_REQUEST_VIDEO_STREAM_INFORMATION:
+                self._send_video_stream_info(lk)
+                self._send_mav(
+                    self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
+                    compid=100,
+                )
             elif cmd == mav.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE:
                 p1 = float(m.param1) if math.isfinite(m.param1) else -1.0
                 p2 = float(m.param2) if math.isfinite(m.param2) else -1.0
@@ -2359,6 +2472,17 @@ class Bridge:
                     compid=lk.compid,
                 )
                 pitch, yaw = float(m.param1), float(m.param2)
+                now_log = time.monotonic()
+                if now_log - self._last_pitchyaw_log_t >= 1.0:
+                    self._last_pitchyaw_log_t = now_log
+                    LOG.info(
+                        "[GIMBAL] PITCHYAW(1000) tc=%d p=%.1f y=%.1f pr=%.1f yr=%.1f",
+                        m.target_component,
+                        pitch,
+                        yaw,
+                        float(m.param3),
+                        float(m.param4),
+                    )
                 if math.isfinite(pitch) and math.isfinite(yaw):
                     lk.goto_angle(yaw, pitch)
                 elif math.isfinite(m.param3) or math.isfinite(m.param4):
@@ -2384,15 +2508,31 @@ class Bridge:
                     lk.set_zoom_timed(direction, 0.25)
                 else:
                     lk.set_zoom(1 if zval > 0 else (-1 if zval < 0 else 0))
+            elif cmd == mav.MAV_CMD_SET_MESSAGE_INTERVAL:
+                tc = int(m.target_component)
+                if tc in (100, lk.compid, 0):
+                    ack_comp = tc if tc in (100, lk.compid) else 100
+                    msg_id = int(round(float(m.param1))) if math.isfinite(m.param1) else -1
+                    interval_us = float(m.param2) if math.isfinite(m.param2) else 0.0
+                    self._send_mav(
+                        self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()),
+                        compid=ack_comp,
+                    )
+                    LOG.info("[CAM/GIMBAL] SET_MESSAGE_INTERVAL(511) tc=%d msg=%d us=%.0f", tc, msg_id, interval_us)
             elif cmd == mav.MAV_CMD_CAMERA_TRACK_POINT:
-                lk.send_track_point(float(m.param1), float(m.param2))
                 self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
+                p1, p2 = float(m.param1), float(m.param2)
+                LOG.info("[CAM] TRACK_POINT x=%.3f y=%.3f", p1, p2)
+                lk.send_track_point(p1, p2)
             elif cmd == mav.MAV_CMD_CAMERA_TRACK_RECTANGLE:
-                lk.send_track_rect(float(m.param1), float(m.param2), float(m.param3), float(m.param4))
                 self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
+                p1, p2, p3, p4 = float(m.param1), float(m.param2), float(m.param3), float(m.param4)
+                LOG.info("[CAM] TRACK_RECT (%.3f,%.3f)-(%.3f,%.3f)", p1, p2, p3, p4)
+                lk.send_track_rect(p1, p2, p3, p4)
             elif cmd == mav.MAV_CMD_CAMERA_STOP_TRACKING:
-                lk.send_stop_track()
                 self._send_mav(self.tx_mav.command_ack_encode(cmd, mav.MAV_RESULT_ACCEPTED, 0, 0, m.get_srcSystem(), m.get_srcComponent()), compid=100)
+                LOG.info("[CAM] TRACK_STOP")
+                lk.send_stop_track()
         elif mt == "GIMBAL_MANAGER_SET_PITCHYAW":
             if math.isfinite(m.pitch) and math.isfinite(m.yaw):
                 lk.goto_angle(math.degrees(m.yaw), math.degrees(m.pitch))
@@ -2408,7 +2548,22 @@ class Bridge:
         for lk in self.gimbals:
             LOG.info(lk.stats())
         fc_str = f"{self.fc.fc_addr[0]}:{self.fc.fc_addr[1]}" if self.fc.fc_addr else "미확정"
-        LOG.info("   [FC] %s  RX바이트=%d TX=%d(%d바이트)  QGC로 응답 전달=%d", fc_str, self.fc.n_rx_bytes, self.fc.n_tx, self.fc.n_tx_bytes, self.fc.n_fwd)
+        now_r = time.time()
+        dt_ds = max(1e-3, now_r - self.fc._dist_report_t)
+        ds_cnt = self.fc.n_dist_sensor
+        ds_hz = ds_cnt / dt_ds
+        self.fc.n_dist_sensor = 0
+        self.fc._dist_report_t = now_r
+        LOG.info(
+            "   [FC] %s  RX바이트=%d TX=%d(%d바이트)  QGC로 응답 전달=%d  DISTANCE_SENSOR=%.1fHz(%d)",
+            fc_str,
+            self.fc.n_rx_bytes,
+            self.fc.n_tx,
+            self.fc.n_tx_bytes,
+            self.fc.n_fwd,
+            ds_hz,
+            ds_cnt,
+        )
         LOG.info("-" * 68)
 
     def run(self) -> None:
@@ -2428,6 +2583,7 @@ class Bridge:
         LOG.info("====================================================================")
 
         self.fc.start()
+        self.fc.trigger_fast_probe(10.0)
         self.signal_mon.start()
         for lk in self.gimbals:
             lk.start()
@@ -2436,6 +2592,16 @@ class Bridge:
         last_att = 0.0
         last_osd = 0.0
         last_rep = 0.0
+        last_auto_ssid = time.time() - 3.0  # try first auto-SSID scan ~3s after boot if still no FC
+        auto_ssid_busy = threading.Event()
+        can_auto_ssid = bool(
+            self.fc.enabled
+            and not self.fc.multi
+            and self.fc.fixed_candidate_index is None
+            and len(self.fc.candidates) > 1
+            and self.signal_mon.enabled
+            and self.signal_mon.ssh_enabled
+        )
         osd_hz = float((self.cfg.get("camera_osd", {}) or {}).get("gps_feed_hz", 5.0))
         osd_period = 1.0 / max(0.5, osd_hz)
 
@@ -2475,9 +2641,39 @@ class Bridge:
 
                 self.fc.poll()
                 self.fc.service(now)
+                if (
+                    can_auto_ssid
+                    and self.fc.fc_addr is None
+                    and not auto_ssid_busy.is_set()
+                    and (now - last_auto_ssid) >= 8.0
+                ):
+                    last_auto_ssid = now
+                    auto_ssid_busy.set()
+                    arp_ip = self.fc.candidates[0][0] if self.fc.candidates else ""
+
+                    def _auto_scan_worker(_arp: str = arp_ip) -> None:
+                        try:
+                            ssid = self.signal_mon.auto_connect_best_ssid(arp_host=_arp, wait_s=10.0)
+                            if ssid:
+                                self.fc.trigger_fast_probe(10.0)
+                        except Exception as exc:
+                            LOG.debug("신호링크 자동탐색 오류: %s", exc)
+                        finally:
+                            auto_ssid_busy.clear()
+
+                    threading.Thread(target=_auto_scan_worker, name="AutoSsidScan", daemon=True).start()
                 self.sim_gps.poll(now)
                 self.wheel.poll(now)
                 self.rc.poll(now)
+
+                lk_cur = self.active_gimbal()
+                if self.fc.fc_addr is not None or not self.fc.enabled:
+                    if lk_cur and lk_cur.connected:
+                        if self._cam_stream_sent_ip != lk_cur.ip:
+                            self._send_video_stream_info(lk_cur)
+                            self._cam_stream_sent_ip = lk_cur.ip
+                    else:
+                        self._cam_stream_sent_ip = None
 
                 # Heartbeats & gimbal status to QGC (only after FC link is active to avoid phantom components during reboot)
                 if now - last_hb >= 1.0:
@@ -2501,9 +2697,9 @@ class Bridge:
                                     ),
                                     compid=lk.compid,
                                 )
-                        self._send_mav(self.tx_mav.heartbeat_encode(mav.MAV_TYPE_CAMERA, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE), compid=100)
                         lk0 = self.active_gimbal()
                         if lk0 and lk0.connected:
+                            self._send_mav(self.tx_mav.heartbeat_encode(mav.MAV_TYPE_CAMERA, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE), compid=100)
                             self._send_mav(
                                 self.tx_mav.camera_settings_encode(
                                     t_ms_hb,
@@ -2514,6 +2710,11 @@ class Bridge:
                                 ),
                                 compid=100,
                             )
+                            if self._cam_stream_sent_ip != lk0.ip:
+                                self._send_video_stream_info(lk0)
+                                self._cam_stream_sent_ip = lk0.ip
+                        else:
+                            self._cam_stream_sent_ip = None
                     rssi = self.signal_mon.get_rssi()
                     if rssi is not None:
                         scaled = max(0, min(254, int(round((rssi + 110) * 2.5))))

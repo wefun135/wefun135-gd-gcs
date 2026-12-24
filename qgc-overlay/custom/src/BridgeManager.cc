@@ -1,4 +1,6 @@
 #include "BridgeManager.h"
+#include "SettingsManager.h"
+#include "VideoSettings.h"
 
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QCoreApplication>
@@ -9,6 +11,21 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QLoggingCategory>
+#include <QtCore/QSettings>
+
+namespace {
+void clearPersistedRtspUrl()
+{
+    if (VideoSettings *const videoSettings = SettingsManager::instance()->videoSettings()) {
+        videoSettings->rtspUrl()->setRawValue(QString());
+    }
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("Video"));
+    settings.remove(QStringLiteral("rtspUrl"));
+    settings.endGroup();
+    settings.sync();
+}
+} // namespace
 
 Q_LOGGING_CATEGORY(BridgeManagerLog, "gdgcs.bridge")
 Q_APPLICATION_STATIC(BridgeManager, _bridgeManagerInstance);
@@ -289,6 +306,7 @@ void BridgeManager::restartBridge()
 void BridgeManager::autoConnectDrone()
 {
     cancelConnect();
+    clearPersistedRtspUrl();
     _crashCount = 0;
     _pendingPort = 0;
     _setMultiMode(false);
@@ -307,6 +325,7 @@ void BridgeManager::autoConnectDrone()
 void BridgeManager::connectAllDrones()
 {
     cancelConnect();
+    clearPersistedRtspUrl();
     _crashCount = 0;
     _pendingPort = 0;
     _setAutoMode(false);
@@ -351,6 +370,7 @@ void BridgeManager::connectLink(int port)
     }
 
     const int droneNo = droneForPort(port);
+    clearPersistedRtspUrl();
     _pendingPort = port;
     _crashCount = 0;
     _setMultiMode(false);

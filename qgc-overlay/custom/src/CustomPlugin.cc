@@ -1,8 +1,11 @@
 #include "CustomPlugin.h"
 #include "BridgeManager.h"
+#include "SettingsManager.h"
+#include "VideoSettings.h"
 
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QSettings>
 #include <QtGui/QColor>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQml/QQmlContext>
@@ -38,6 +41,16 @@ QQmlApplicationEngine *CustomPlugin::createQmlApplicationEngine(QObject *parent)
     if (!qEnvironmentVariableIsSet("GDGCS_NO_BRIDGE")
         && !args.contains(QStringLiteral("--no-bridge"))
         && !args.contains(QStringLiteral("--simple-boot-test"))) {
+        // Clear stale persisted RTSP URL so cold-start never shows previous drone's video
+        // before MAVLink/bridge locks onto the active drone and pushes VIDEO_STREAM_INFORMATION.
+        if (VideoSettings *const videoSettings = SettingsManager::instance()->videoSettings()) {
+            videoSettings->rtspUrl()->setRawValue(QString());
+        }
+        QSettings settings;
+        settings.beginGroup(QStringLiteral("Video"));
+        settings.remove(QStringLiteral("rtspUrl"));
+        settings.endGroup();
+        settings.sync();
         BridgeManager::instance()->startBridge();
     }
     return qmlEngine;

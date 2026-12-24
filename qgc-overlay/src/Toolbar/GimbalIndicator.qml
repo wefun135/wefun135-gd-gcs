@@ -40,7 +40,7 @@ Item {
         if (!gimbalController || !activeGimbal) return
         const targetPitch = Math.max(-90, Math.min(25, _pitchVal + dPitch))
         const targetYaw   = Math.max(-170, Math.min(170, _bodyYawVal + dYaw))
-        gimbalController.sendPitchBodyYaw(targetPitch, targetYaw)
+        gimbalController.sendPitchBodyYaw(targetPitch, targetYaw, false)
     }
 
     QGCPalette { id: qgcPal }

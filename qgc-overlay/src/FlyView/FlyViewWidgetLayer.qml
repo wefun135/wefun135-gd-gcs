@@ -36,6 +36,7 @@ Item {
     property real   _layoutMargin:          ScreenTools.defaultFontPixelWidth * 0.75
     property bool   _layoutSpacing:         ScreenTools.defaultFontPixelWidth
     property bool   _showSingleVehicleUI:   true
+    readonly property bool _videoFullScreen: !!(mapControl && mapControl.pipState && mapControl.pipState.state !== mapControl.pipState.fullState)
 
     QGCToolInsets {
         id:                     _totalToolInsets
@@ -294,7 +295,7 @@ Item {
         id:                         gdFrontLidarHud
         anchors.horizontalCenter:   parent.horizontalCenter
         anchors.top:                parent.top
-        anchors.topMargin:          _layoutMargin * 0.5
+        anchors.topMargin:          _videoFullScreen ? Math.round(Math.max(46, parent.height * 0.048)) : (_layoutMargin * 0.5)
         width:                      260
         height:                     88
         z:                          QGroundControl.zOrderWidgets
@@ -470,6 +471,7 @@ Item {
         id:                     toolStrip
         anchors.left:           parent.left
         anchors.top:            parent.top
+        anchors.topMargin:      _videoFullScreen ? Math.round(Math.max(115, parent.height * 0.118)) : 0
         z:                      QGroundControl.zOrderWidgets
         maxHeight:              parent.height - y - parentToolInsets.bottomEdgeLeftInset - _toolsMargin
         visible:                !QGroundControl.videoManager.fullScreen
